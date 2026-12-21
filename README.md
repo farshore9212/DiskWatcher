@@ -21,9 +21,10 @@
 
 ## 快速获取可执行文件
 
-### 方式一：从 GitHub Actions 下载预编译单文件 `.exe`
+### 方式一：从 GitHub Releases / Actions 直接下载预编译单文件 `.exe`
 
-每次推送到 `main` 分支后，GitHub Actions（`windows-latest`）会自动编译、运行单元测试并上传单文件自包含产物 **`DiskWatcher-win-x64`**（解压后双击 `DiskWatcher.exe` 即可运行，无需额外安装 .NET Runtime）。
+- **GitHub Releases（推荐）**：推送 `v*` 版本标签后自动发布 `DiskWatcher-win-x64.zip`（不占用 Actions Artifact 存储配额），下载解压后双击 `DiskWatcher.exe` 即可运行，无需额外安装 .NET Runtime。
+- **GitHub Actions**：每次推送到 `main` 分支后，流水线（`windows-latest`）自动完成编译、单元测试与单文件打包（如账号 Actions 存储配额充足也会同步上传 Artifact）。
 
 ### 方式二：在 Windows 本地一键构建打包
 

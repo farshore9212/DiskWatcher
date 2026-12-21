@@ -40,7 +40,6 @@ try {
         --self-contained $selfContained `
         -p:PublishSingleFile=true `
         -p:IncludeNativeLibrariesForSelfExtract=true `
-        -p:IncludeAllContentForSelfExtract=true `
         -p:EnableCompressionInSingleFile=true `
         -p:DebugType=none `
         -p:DebugSymbols=false `
