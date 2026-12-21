@@ -1,6 +1,8 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using DiskWatcher.Core.Diagnostics;
 using DiskWatcher.Core.Interfaces;
 using DiskWatcher.Core.Models;
 using DiskWatcher.Windows.Native;
@@ -8,11 +10,16 @@ using DiskWatcher.Windows.Native;
 namespace DiskWatcher.Windows.Processes;
 
 /// <summary>
-/// 解析应用进程、Windows 服务与系统内核进程元数据（可执行路径、命令行、文件描述及安全保护标记）。
-/// 使用 NtQueryInformationProcess(ProcessCommandLineInformation = 60) 读取命令行，无需 PROCESS_VM_READ。
+/// 解析应用进程、Windows 服务与系统内核进程元数据（可执行路径、命令行、进程创建时间、文件描述及安全保护标记）：
+/// - 记录 GetProcessTimes 创建时间以防止 PID 复用导致的数据串行与误杀；
+/// - 为无效线程 ID 建立短 TTL 负缓存，避免频繁失败的 OpenThread 调用；
+/// - 使用 SafeKernelHandle + ArrayPool 安全高效读取命令行（NtQueryInformationProcess = 60，无需 PROCESS_VM_READ）。
 /// </summary>
 public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
 {
+    private const int MaxCacheEntries = 4096;
+    private static readonly TimeSpan ThreadPidCacheTtl = TimeSpan.FromSeconds(2);
+
     private static readonly HashSet<string> CriticalSystemProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "System",
@@ -40,21 +47,37 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
 
     private sealed record BaseProcessMetadata(
         string ProcessName,
+        long ProcessStartTimeTicks,
         string? ExecutablePath,
         string? CommandLine,
         string? FileDescription,
         bool IsCriticalSystemProcess,
         long CachedAtTicks);
 
+    private readonly record struct CachedThreadPid(int Pid, long CachedAtTicks);
+
     private readonly WindowsServiceCatalog _serviceCatalog;
+    private readonly IDiagnosticsSink? _diagnostics;
     private readonly ConcurrentDictionary<int, BaseProcessMetadata> _processCache = new();
     private readonly ConcurrentDictionary<int, string> _etwProcessNames = new();
+    private readonly ConcurrentDictionary<int, CachedThreadPid> _threadPidCache = new();
     private readonly ConcurrentDictionary<string, string?> _fileDescriptionCache = new(StringComparer.OrdinalIgnoreCase);
 
-    public WindowsProcessMetadataResolver(WindowsServiceCatalog? serviceCatalog = null)
+    public WindowsProcessMetadataResolver(
+        WindowsServiceCatalog? serviceCatalog = null,
+        IDiagnosticsSink? diagnostics = null)
     {
-        Advapi32Native.TryEnableDebugPrivilege();
-        _serviceCatalog = serviceCatalog ?? new WindowsServiceCatalog();
+        _diagnostics = diagnostics;
+        if (Advapi32Native.TryEnableDebugPrivilege(out int privErr))
+        {
+            _diagnostics?.Log(DiagnosticSeverity.Info, "Security", "已启用 SeDebugPrivilege，支持读取高权限服务进程信息。");
+        }
+        else
+        {
+            _diagnostics?.Log(DiagnosticSeverity.Warning, "Security", $"未能启用 SeDebugPrivilege (Win32={privErr})，部分受保护进程命令行或服务标签可能不可见。");
+        }
+
+        _serviceCatalog = serviceCatalog ?? new WindowsServiceCatalog(diagnostics);
     }
 
     public void NotifyProcessStarted(int processId, string processName)
@@ -64,17 +87,30 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
             return;
         }
 
+        if (_etwProcessNames.Count >= MaxCacheEntries)
+        {
+            _etwProcessNames.Clear();
+        }
+
         _etwProcessNames[processId] = processName;
-        // 若 PID 被系统复用，清除旧缓存
+        // PID 被系统复用时立即清除旧元数据缓存，保证新进程拿到全新的 ProcessStartTimeTicks
         _processCache.TryRemove(processId, out _);
     }
 
     public void NotifyProcessStopped(int processId)
     {
-        // 不立即删除元数据，保留给已完成但仍在缓冲队列里的 ETW 事件使用；下次 PID 复用时自然覆盖
-        if (_processCache.Count > 4096)
+        if (_processCache.Count > MaxCacheEntries)
         {
             _processCache.Clear();
+        }
+    }
+
+    public void NotifyThreadStopped(int threadId)
+    {
+        if (threadId > 0)
+        {
+            _threadPidCache.TryRemove(threadId, out _);
+            _serviceCatalog.NotifyThreadStopped(threadId);
         }
     }
 
@@ -88,7 +124,7 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
         int effectivePid = processId;
         if (effectivePid < 0 && threadId > 0)
         {
-            effectivePid = TryGetProcessIdFromThread(threadId);
+            effectivePid = TryGetProcessIdFromThreadCached(threadId);
         }
 
         if (effectivePid <= 0)
@@ -123,6 +159,7 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
             {
                 ProcessId = effectivePid,
                 ProcessName = baseMeta.ProcessName,
+                ProcessStartTimeTicks = baseMeta.ProcessStartTimeTicks,
                 Category = ProcessCategory.WindowsService,
                 ServiceName = service.ExactServiceName,
                 ServiceDisplayName = service.DisplayName,
@@ -141,6 +178,7 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
         {
             ProcessId = effectivePid,
             ProcessName = baseMeta.ProcessName,
+            ProcessStartTimeTicks = baseMeta.ProcessStartTimeTicks,
             Category = category,
             ExecutablePath = baseMeta.ExecutablePath,
             CommandLine = baseMeta.CommandLine,
@@ -153,7 +191,6 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
     {
         if (_processCache.TryGetValue(processId, out var cached))
         {
-            // 如果上次未获取到路径，30 秒后允许重试一次
             if (!string.IsNullOrEmpty(cached.ExecutablePath) ||
                 Stopwatch.GetElapsedTime(cached.CachedAtTicks) < TimeSpan.FromSeconds(30))
             {
@@ -164,18 +201,19 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
         string? exePath = null;
         string? commandLine = null;
         string? processName = null;
+        long startTimeTicks = 0;
 
-        IntPtr handle = Kernel32Native.OpenProcess(Kernel32Native.PROCESS_QUERY_LIMITED_INFORMATION, false, processId);
-        if (handle != IntPtr.Zero)
+        using (var handle = Kernel32Native.OpenProcess(Kernel32Native.PROCESS_QUERY_LIMITED_INFORMATION, false, processId))
         {
-            try
+            if (!handle.IsInvalid)
             {
+                if (Kernel32Native.GetProcessTimes(handle, out long creationFileTime, out _, out _, out _))
+                {
+                    startTimeTicks = creationFileTime;
+                }
+
                 exePath = QueryProcessImagePath(handle);
                 commandLine = QueryProcessCommandLine(handle);
-            }
-            finally
-            {
-                Kernel32Native.CloseHandle(handle);
             }
         }
 
@@ -210,18 +248,28 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
 
         var metadata = new BaseProcessMetadata(
             ProcessName: processName,
+            ProcessStartTimeTicks: startTimeTicks,
             ExecutablePath: exePath,
             CommandLine: commandLine,
             FileDescription: description,
             IsCriticalSystemProcess: isCritical,
             CachedAtTicks: Stopwatch.GetTimestamp());
 
+        if (_processCache.Count >= MaxCacheEntries)
+        {
+            _processCache.Clear();
+        }
         _processCache[processId] = metadata;
         return metadata;
     }
 
     private string? GetCachedFileDescription(string exePath)
     {
+        if (_fileDescriptionCache.Count >= MaxCacheEntries && !_fileDescriptionCache.ContainsKey(exePath))
+        {
+            _fileDescriptionCache.Clear();
+        }
+
         return _fileDescriptionCache.GetOrAdd(exePath, static path =>
         {
             try
@@ -241,26 +289,37 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
         });
     }
 
-    private static int TryGetProcessIdFromThread(int threadId)
+    private int TryGetProcessIdFromThreadCached(int threadId)
     {
-        IntPtr threadHandle = Kernel32Native.OpenThread(Kernel32Native.THREAD_QUERY_LIMITED_INFORMATION, false, threadId);
-        if (threadHandle == IntPtr.Zero)
+        long now = Stopwatch.GetTimestamp();
+        if (_threadPidCache.TryGetValue(threadId, out var cached) &&
+            Stopwatch.GetElapsedTime(cached.CachedAtTicks, now) < ThreadPidCacheTtl)
         {
-            return -1;
+            return cached.Pid;
         }
 
-        try
+        int pid = -1;
+        using (var threadHandle = Kernel32Native.OpenThread(Kernel32Native.THREAD_QUERY_LIMITED_INFORMATION, false, threadId))
         {
-            int pid = Kernel32Native.GetProcessIdOfThread(threadHandle);
-            return pid > 0 ? pid : -1;
+            if (!threadHandle.IsInvalid)
+            {
+                int resolved = Kernel32Native.GetProcessIdOfThread(threadHandle);
+                if (resolved > 0)
+                {
+                    pid = resolved;
+                }
+            }
         }
-        finally
+
+        if (_threadPidCache.Count >= MaxCacheEntries)
         {
-            Kernel32Native.CloseHandle(threadHandle);
+            _threadPidCache.Clear();
         }
+        _threadPidCache[threadId] = new CachedThreadPid(pid, now);
+        return pid;
     }
 
-    private static string? QueryProcessImagePath(IntPtr processHandle)
+    private static string? QueryProcessImagePath(SafeKernelHandle processHandle)
     {
         var buffer = new char[1024];
         uint size = (uint)buffer.Length;
@@ -269,45 +328,48 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
             : null;
     }
 
-    private static string? QueryProcessCommandLine(IntPtr processHandle)
+    private static unsafe string? QueryProcessCommandLine(SafeKernelHandle processHandle)
     {
         int bufferSize = 2048;
-        IntPtr buffer = Marshal.AllocHGlobal(bufferSize);
+        byte[] rented = ArrayPool<byte>.Shared.Rent(bufferSize);
         try
         {
-            int status = NtdllNative.NtQueryInformationProcess(
-                processHandle,
-                NtdllNative.ProcessCommandLineInformation,
-                buffer,
-                bufferSize,
-                out int requiredLength);
-
-            // STATUS_INFO_LENGTH_MISMATCH (0xC0000004) 或 STATUS_BUFFER_TOO_SMALL (0xC0000023)
-            if (status != 0 && requiredLength > bufferSize && requiredLength <= 65536)
+            fixed (byte* ptr = rented)
             {
-                Marshal.FreeHGlobal(buffer);
-                bufferSize = requiredLength + 64;
-                buffer = Marshal.AllocHGlobal(bufferSize);
-                status = NtdllNative.NtQueryInformationProcess(
+                int status = NtdllNative.NtQueryInformationProcess(
                     processHandle,
                     NtdllNative.ProcessCommandLineInformation,
-                    buffer,
+                    (IntPtr)ptr,
+                    bufferSize,
+                    out int requiredLength);
+
+                if (status == 0)
+                {
+                    return ExtractUnicodeString((IntPtr)ptr);
+                }
+
+                if (requiredLength <= bufferSize || requiredLength > 65536)
+                {
+                    return null;
+                }
+
+                bufferSize = requiredLength + 64;
+            }
+
+            ArrayPool<byte>.Shared.Return(rented);
+            rented = ArrayPool<byte>.Shared.Rent(bufferSize);
+
+            fixed (byte* ptr = rented)
+            {
+                int status = NtdllNative.NtQueryInformationProcess(
+                    processHandle,
+                    NtdllNative.ProcessCommandLineInformation,
+                    (IntPtr)ptr,
                     bufferSize,
                     out _);
-            }
 
-            if (status != 0)
-            {
-                return null;
+                return status == 0 ? ExtractUnicodeString((IntPtr)ptr) : null;
             }
-
-            var unicode = Marshal.PtrToStructure<NtdllNative.UNICODE_STRING>(buffer);
-            if (unicode.Length == 0 || unicode.Buffer == IntPtr.Zero)
-            {
-                return null;
-            }
-
-            return Marshal.PtrToStringUni(unicode.Buffer, unicode.Length / 2)?.Trim();
         }
         catch
         {
@@ -315,7 +377,18 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
         }
         finally
         {
-            Marshal.FreeHGlobal(buffer);
+            ArrayPool<byte>.Shared.Return(rented);
         }
+    }
+
+    private static string? ExtractUnicodeString(IntPtr buffer)
+    {
+        var unicode = Marshal.PtrToStructure<NtdllNative.UNICODE_STRING>(buffer);
+        if (unicode.Length == 0 || unicode.Buffer == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        return Marshal.PtrToStringUni(unicode.Buffer, unicode.Length / 2)?.Trim();
     }
 }

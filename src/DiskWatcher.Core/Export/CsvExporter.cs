@@ -16,7 +16,7 @@ public static class CsvExporter
         ArgumentNullException.ThrowIfNull(summaries);
 
         var sb = new StringBuilder();
-        sb.AppendLine("类型,显示名称,进程名,PID,服务名,读取速率(B/s),写入速率(B/s),总速率(B/s),读取IOPS,写入IOPS,累计读取(B),累计写入(B),平均延迟(ms),主要读写文件,可执行文件路径,命令行,最后活跃时间(本地)");
+        sb.AppendLine("类型,显示名称,进程名,PID,服务名,读取速率(B/s),写入速率(B/s),总速率(B/s),读取IOPS,写入IOPS,累计读取(B),累计写入(B),平均延迟(ms),主要读写文件,关联进程线索,可执行文件路径,命令行,最后活跃时间(本地)");
 
         foreach (var item in summaries)
         {
@@ -35,6 +35,7 @@ public static class CsvExporter
             sb.Append(item.CumulativeWriteBytes.ToString(CultureInfo.InvariantCulture)).Append(',');
             sb.Append(item.AverageLatencyMs.ToString("F2", CultureInfo.InvariantCulture)).Append(',');
             sb.Append(Escape(item.PrimaryFilePath)).Append(',');
+            sb.Append(Escape(item.PrimaryFileOwnerHint ?? string.Empty)).Append(',');
             sb.Append(Escape(id.ExecutablePath ?? string.Empty)).Append(',');
             sb.Append(Escape(id.CommandLine ?? string.Empty)).Append(',');
             sb.AppendLine(Escape(item.LastActiveUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)));
@@ -48,7 +49,7 @@ public static class CsvExporter
         ArgumentNullException.ThrowIfNull(logs);
 
         var sb = new StringBuilder();
-        sb.AppendLine("时间(本地),类型,显示名称,进程名,PID,服务名,操作,字节数(B),耗时(ms),盘符/硬盘,文件路径");
+        sb.AppendLine("时间(本地),类型,显示名称,进程名,PID,服务名,操作,I/O来源,字节数(B),耗时(ms),盘符/硬盘,文件路径,关联进程线索");
 
         foreach (var log in logs)
         {
@@ -60,6 +61,7 @@ public static class CsvExporter
             };
 
             string opLabel = log.Operation == IoOperation.Read ? "读取" : "写入";
+            string sourceLabel = log.Source == IoEventSource.LogicalFile ? "逻辑文件/缓存" : "物理磁盘";
 
             sb.Append(Escape(log.TimestampUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture))).Append(',');
             sb.Append(Escape(categoryLabel)).Append(',');
@@ -68,10 +70,12 @@ public static class CsvExporter
             sb.Append(log.ProcessId.ToString(CultureInfo.InvariantCulture)).Append(',');
             sb.Append(Escape(log.ServiceName ?? string.Empty)).Append(',');
             sb.Append(Escape(opLabel)).Append(',');
+            sb.Append(Escape(sourceLabel)).Append(',');
             sb.Append(log.Bytes.ToString(CultureInfo.InvariantCulture)).Append(',');
             sb.Append(log.ElapsedTimeMs.ToString("F2", CultureInfo.InvariantCulture)).Append(',');
             sb.Append(Escape(log.DriveOrDisk)).Append(',');
-            sb.AppendLine(Escape(log.FilePath));
+            sb.Append(Escape(log.FilePath)).Append(',');
+            sb.AppendLine(Escape(log.AttributedOwnerHint ?? string.Empty));
         }
 
         return sb.ToString();
@@ -82,9 +86,27 @@ public static class CsvExporter
         File.WriteAllText(filePath, ExportProcessSummaries(summaries), Utf8WithBom);
     }
 
+    public static Task WriteProcessSummariesToFileAsync(
+        string filePath,
+        IReadOnlyList<ProcessActivitySummary> summaries,
+        CancellationToken cancellationToken = default)
+    {
+        string content = ExportProcessSummaries(summaries);
+        return File.WriteAllTextAsync(filePath, content, Utf8WithBom, cancellationToken);
+    }
+
     public static void WriteActivityLogsToFile(string filePath, IEnumerable<ActivityLogEntry> logs)
     {
         File.WriteAllText(filePath, ExportActivityLogs(logs), Utf8WithBom);
+    }
+
+    public static Task WriteActivityLogsToFileAsync(
+        string filePath,
+        IReadOnlyList<ActivityLogEntry> logs,
+        CancellationToken cancellationToken = default)
+    {
+        string content = ExportActivityLogs(logs);
+        return File.WriteAllTextAsync(filePath, content, Utf8WithBom, cancellationToken);
     }
 
     internal static string Escape(string? value)

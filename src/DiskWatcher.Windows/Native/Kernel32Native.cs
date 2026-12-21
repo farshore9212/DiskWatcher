@@ -11,6 +11,10 @@ internal static class Kernel32Native
     public const uint FILE_SHARE_DELETE = 0x00000004;
     public const uint OPEN_EXISTING = 3;
 
+    public const int ERROR_NO_MORE_FILES = 18;
+    public const int ERROR_INSUFFICIENT_BUFFER = 122;
+    public const int ERROR_MORE_DATA = 234;
+
     public const uint IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = 0x00560000;
     public const uint IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400;
     public const uint IOCTL_DISK_GET_LENGTH_INFO = 0x0007405C;
@@ -88,6 +92,30 @@ internal static class Kernel32Native
         uint ucchMax);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern SafeFindVolumeHandle FindFirstVolumeW(
+        [Out] char[] lpszVolumeName,
+        uint cchBufferLength);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool FindNextVolumeW(
+        SafeFindVolumeHandle hFindVolume,
+        [Out] char[] lpszVolumeName,
+        uint cchBufferLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool FindVolumeClose(IntPtr hFindVolume);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetVolumePathNamesForVolumeNameW(
+        string lpszVolumeName,
+        [Out] char[] lpszVolumePathNames,
+        uint cchBufferLength,
+        out uint lpcchReturnLength);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern uint GetLogicalDriveStringsW(
         uint nBufferLength,
         [Out] char[] lpBuffer);
@@ -116,32 +144,41 @@ internal static class Kernel32Native
         out ulong lpTotalNumberOfFreeBytes);
 
     [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern IntPtr OpenProcess(
+    public static extern SafeKernelHandle OpenProcess(
         uint dwDesiredAccess,
         [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle,
         int dwProcessId);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetProcessTimes(
+        SafeKernelHandle hProcess,
+        out long lpCreationTime,
+        out long lpExitTime,
+        out long lpKernelTime,
+        out long lpUserTime);
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool QueryFullProcessImageNameW(
-        IntPtr hProcess,
+        SafeKernelHandle hProcess,
         uint dwFlags,
         [Out] char[] lpExeName,
         ref uint lpdwSize);
 
     [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern IntPtr OpenThread(
+    public static extern SafeKernelHandle OpenThread(
         uint dwDesiredAccess,
         [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle,
         int dwThreadId);
 
     [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern int GetProcessIdOfThread(IntPtr hThread);
+    public static extern int GetProcessIdOfThread(SafeKernelHandle hThread);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool ReadProcessMemory(
-        IntPtr hProcess,
+        SafeKernelHandle hProcess,
         IntPtr lpBaseAddress,
         out IntPtr lpBuffer,
         nuint nSize,

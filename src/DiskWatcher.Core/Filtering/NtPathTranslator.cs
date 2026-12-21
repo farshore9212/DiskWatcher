@@ -3,29 +3,58 @@ using DiskWatcher.Core.Models;
 namespace DiskWatcher.Core.Filtering;
 
 /// <summary>
-/// 将 Windows NT 内核设备路径（例如 \Device\HarddiskVolume3\foo.txt）转换为 DOS 盘符路径（D:\foo.txt）。
-/// 按设备路径长度降序匹配并验证分隔符边界，避免 HarddiskVolume1 误匹配 HarddiskVolume10。
+/// 将 Windows NT 内核设备路径（例如 \Device\HarddiskVolume3\foo.txt）转换为 DOS 盘符或 NTFS 目录挂载点路径。
+/// 按前缀长度降序匹配并验证分隔符边界，避免 HarddiskVolume1 误匹配 HarddiskVolume10 或 C:\ 误匹配 C:\Mounts\Data。
 /// </summary>
 public sealed class NtPathTranslator
 {
-    private readonly (string NtPrefix, string DriveLetter, VolumeInfo Volume)[] _mappings;
+    private readonly (string NtPrefix, string MountPrefix, VolumeInfo Volume)[] _ntMappings;
+    private readonly (string MountPrefix, VolumeInfo Volume)[] _dosMappings;
 
     public NtPathTranslator(IEnumerable<VolumeInfo> volumes)
     {
         ArgumentNullException.ThrowIfNull(volumes);
 
-        _mappings = volumes
+        var volumeList = volumes.ToArray();
+
+        _ntMappings = volumeList
             .Where(v => !string.IsNullOrWhiteSpace(v.NtDevicePath))
             .Select(v => (
                 NtPrefix: v.NtDevicePath.TrimEnd('\\'),
-                DriveLetter: v.DriveLetter.TrimEnd('\\'),
+                MountPrefix: v.PrimaryMountPrefix,
                 Volume: v))
             .OrderByDescending(x => x.NtPrefix.Length)
+            .ToArray();
+
+        var dosList = new List<(string MountPrefix, VolumeInfo Volume)>();
+        foreach (var vol in volumeList)
+        {
+            if (!string.IsNullOrWhiteSpace(vol.DriveLetter))
+            {
+                dosList.Add((vol.DriveLetter.TrimEnd('\\'), vol));
+            }
+
+            foreach (string mp in vol.MountPaths)
+            {
+                if (!string.IsNullOrWhiteSpace(mp))
+                {
+                    string normalized = mp.TrimEnd('\\');
+                    if (!dosList.Any(d => d.Volume == vol && string.Equals(d.MountPrefix, normalized, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        dosList.Add((normalized, vol));
+                    }
+                }
+            }
+        }
+
+        // 长挂载路径优先（例如 C:\Mounts\Data 必须优先于 C:）
+        _dosMappings = dosList
+            .OrderByDescending(x => x.MountPrefix.Length)
             .ToArray();
     }
 
     /// <summary>
-    /// 尝试根据 NT 设备路径或 DOS 盘符前缀查找对应的逻辑卷。
+    /// 尝试根据 NT 设备路径或 DOS 盘符/目录挂载点前缀查找对应的逻辑卷。
     /// </summary>
     public bool TryMatchVolume(string? rawPath, out VolumeInfo? volume, out string translatedPath)
     {
@@ -38,7 +67,7 @@ public sealed class NtPathTranslator
         }
 
         // 1. 先检查是否为 NT 设备路径（\Device\HarddiskVolumeX...）
-        foreach (var (ntPrefix, driveLetter, vol) in _mappings)
+        foreach (var (ntPrefix, mountPrefix, vol) in _ntMappings)
         {
             if (!rawPath.StartsWith(ntPrefix, StringComparison.OrdinalIgnoreCase))
             {
@@ -48,40 +77,40 @@ public sealed class NtPathTranslator
             if (rawPath.Length == ntPrefix.Length)
             {
                 volume = vol;
-                translatedPath = string.IsNullOrEmpty(driveLetter) ? rawPath : $"{driveLetter}\\";
+                translatedPath = string.IsNullOrEmpty(mountPrefix) ? rawPath : $"{mountPrefix}\\";
                 return true;
             }
 
             if (rawPath[ntPrefix.Length] == '\\')
             {
                 volume = vol;
-                translatedPath = string.IsNullOrEmpty(driveLetter)
+                translatedPath = string.IsNullOrEmpty(mountPrefix)
                     ? rawPath
-                    : string.Concat(driveLetter, rawPath.AsSpan(ntPrefix.Length));
+                    : string.Concat(mountPrefix, rawPath.AsSpan(ntPrefix.Length));
                 return true;
             }
         }
 
-        // 2. 再检查是否已经是 DOS 盘符路径（如 D:\...）
-        if (rawPath.Length >= 2 && rawPath[1] == ':')
+        // 2. 再检查是否已经是 DOS 盘符或目录挂载点路径（如 C:\Mounts\Data\... 或 D:\...）
+        foreach (var (mountPrefix, vol) in _dosMappings)
         {
-            var prefix = rawPath[..2];
-            foreach (var (_, driveLetter, vol) in _mappings)
+            if (!rawPath.StartsWith(mountPrefix, StringComparison.OrdinalIgnoreCase))
             {
-                if (!string.IsNullOrEmpty(driveLetter) &&
-                    string.Equals(driveLetter, prefix, StringComparison.OrdinalIgnoreCase))
-                {
-                    volume = vol;
-                    translatedPath = rawPath;
-                    return true;
-                }
+                continue;
+            }
+
+            if (rawPath.Length == mountPrefix.Length || rawPath[mountPrefix.Length] == '\\')
+            {
+                volume = vol;
+                translatedPath = rawPath;
+                return true;
             }
         }
 
         return false;
     }
 
-    public string Translate(string? rawPath, string? fallbackDriveLetter = null)
+    public string Translate(string? rawPath, string? fallbackMountPrefix = null)
     {
         if (string.IsNullOrWhiteSpace(rawPath))
         {
@@ -93,13 +122,13 @@ public sealed class NtPathTranslator
             return translated;
         }
 
-        // ETW FileIO 事件常返回卷相对路径（如 \Users\foo\bar.dat），结合区段解析出的盘符补全为 D:\Users\foo\bar.dat
-        if (!string.IsNullOrWhiteSpace(fallbackDriveLetter) &&
+        // ETW FileIO 事件常返回卷相对路径（如 \Users\foo\bar.dat），结合区段解析出的挂载点补全
+        if (!string.IsNullOrWhiteSpace(fallbackMountPrefix) &&
             rawPath.StartsWith('\\') &&
             !rawPath.StartsWith(@"\Device\", StringComparison.OrdinalIgnoreCase) &&
             !rawPath.StartsWith(@"\\", StringComparison.Ordinal))
         {
-            return string.Concat(fallbackDriveLetter.TrimEnd('\\'), rawPath);
+            return string.Concat(fallbackMountPrefix.TrimEnd('\\'), rawPath);
         }
 
         return rawPath;

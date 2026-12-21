@@ -4,15 +4,15 @@
 
 ## 核心特性
 
-- **物理硬盘 & 盘符卷双粒度监控**：通过 Win32 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`、`IOCTL_STORAGE_QUERY_PROPERTY` 与 `QueryDosDevice` 枚举所有物理硬盘（含型号、NVMe/SATA/USB 总线、容量）及盘符区段；左侧导航栏实时展示各盘活动吞吐徽章，点击任意物理盘或盘符即时聚焦监控。
-- **非独占 ETW 内核会话**：使用 Windows 8+ `EVENT_TRACE_SYSTEM_LOGGER_MODE` 独立会话（`DiskWatcher-Kernel-Session`），与系统自带的资源监视器（`resmon.exe`）、Process Monitor 等工具和平共存，不抢占单一 `NT Kernel Logger`。
-- **精准拆分 `svchost.exe` Windows 服务**：结合服务控制管理器（`EnumServicesStatusEx`）与发起 I/O 线程的 `TEB.SubProcessTag`（x64 `TEB + 0x1720`）+ `sechost.dll!I_QueryTagInformation`，即使多个服务共享同一个 `svchost.exe`，也能按具体服务分别显示速率、IOPS 与文件路径。
-- **双模式 I/O 追踪**：
+- **物理硬盘、盘符卷与 NTFS 文件夹挂载点全覆盖**：通过 `FindFirstVolumeW`、`GetVolumePathNamesForVolumeNameW`、`IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`（支持多区段跨区卷与 `ERROR_MORE_DATA` 动态扩容）及 `IOCTL_STORAGE_QUERY_PROPERTY` 枚举全部物理硬盘、盘符、无盘符卷及文件夹挂载点；优先零权限打开设备句柄避免唤醒休眠机械硬盘，并监听 `WM_DEVICECHANGE` 自动防抖刷新 U 盘/移动硬盘热插拔。
+- **高吞吐非独占 ETW 内核管线**：使用 Windows 8+ `EVENT_TRACE_SYSTEM_LOGGER_MODE` 独立会话（`DiskWatcher-Kernel-Session`），与资源监视器（`resmon.exe`）和平共存；通过有界异步通道（`Channel<DiskIoEvent>`）解耦 ETW 回调与 Win32 元数据解析，物理磁盘模式下仅订阅必要内核标志，内置 `EventsLost` / 队列丢弃计数、外部会话意外停止检测与诊断日志面板。
+- **精准拆分 `svchost.exe` 服务与 `System (PID 4)` 线索归因**：结合非阻塞后台刷新的服务目录（`EnumServicesStatusEx`）、短 TTL 线程 `TEB.SubProcessTag` 缓存（`sechost.dll!I_QueryTagInformation`）及 `ProcessStartTimeTicks` 防 PID 复用机制，精准区分同宿主多服务；对 `System (PID 4)` 延迟落盘 I/O 自动关联最近读写同一文件的应用/服务线索。
+- **双模式 I/O 追踪与平滑可视化**：
   - **物理磁盘 I/O（默认）**：监听 `DiskIORead` / `DiskIOWrite`，严格对应真实物理盘读写与系统资源监视器指标。
-  - **包含文件缓存 I/O（可选）**：监听 `FileIORead` / `FileIOWrite`，可排查命中 Windows 文件内存缓存的读写行为。
-- **实时可视化与历史导出**：内置自定义矢量双通道实时读写折线图（60 秒 / 5 分钟窗口、鼠标悬停读数）、单进程多文件读写明细表、有界环形历史活动日志及 **UTF-8 BOM CSV 导出**（Excel 中文无乱码）。
-- **进程与服务快捷运维**：支持查看完整命令行（通过 `NtQueryInformationProcess(ProcessCommandLineInformation)` 无需 `PROCESS_VM_READ`）、打开程序/文件所在文件夹、复制路径、停止/重启 Windows 服务以及带系统关键进程保护的终止进程操作。
-- **Windows 11 原生 Fluent 主题**：基于 .NET 10 WPF `ThemeMode`，自动跟随系统深浅色，并支持一键切换浅色/深色/跟随系统。
+  - **包含文件缓存 I/O（可选）**：监听 `FileIORead` / `FileIOWrite`，通过 `FileKey` / `FileObject` 关联还原存量已打开文件的完整路径与物理磁盘号。
+  - **2 秒滑动窗口平滑与零分配矢量图**：消除 ETW 批冲刷锯齿，自定义矢量双通道折线图支持 60 秒 / 5 分钟窗口、**对数坐标轴（Log）**、悬停读数；支持全列排序（点击列头）、置顶窗口、排除自身 I/O、多文件明细表及异步 **UTF-8 BOM CSV 导出**（Excel 中文无乱码）。
+- **安全进程与服务运维**：支持查看完整命令行（`NtQueryInformationProcess(ProcessCommandLineInformation)` + `ArrayPool` 缓冲）、通过 Shell `SHOpenFolderAndSelectItems` 精准定位含逗号/特殊字符路径的所在目录、停止/重启 Windows 服务，以及终止进程前二次校验启动时间与进程名防 PID 复用误杀。
+- **Windows 11 原生 Fluent 主题**：基于 .NET 10 WPF `ThemeMode`，内置多尺寸应用图标，自动跟随系统深浅色并支持一键切换。
 
 ## 系统要求与权限
 
@@ -42,16 +42,16 @@
 
 ```text
 DiskWatcher/
-├── DiskWatcher.slnx                  # .NET 10 解决方案
-├── Directory.Build.props             # 共享编译属性
-├── scripts/publish-win-x64.ps1       # Windows 一键编译发布单文件脚本
+├── DiskWatcher.slnx                    # .NET 10 解决方案
+├── Directory.Build.props               # 共享编译属性与版本号
+├── scripts/publish-win-x64.ps1         # Windows 一键编译发布单文件脚本
 ├── .github/workflows/build-windows.yml # GitHub Actions windows-latest 自动打包流水线
 ├── src/
-│   ├── DiskWatcher.Core/             # 纯 .NET 10 核心层（模型、区段/路径匹配、滑动窗口聚合、CSV 导出）
-│   ├── DiskWatcher.Windows/          # Win32 IOCTL、ETW 监听、ServiceTag 解析与服务/进程操作
-│   └── DiskWatcher.App/              # WPF Fluent 桌面客户端（MVVM、自定义矢量折线图）
+│   ├── DiskWatcher.Core/               # 纯 .NET 10 核心层（异步监控引擎、区段/挂载点匹配、2秒滑动平滑聚合、排序、诊断日志、CSV 导出）
+│   ├── DiskWatcher.Windows/            # SafeHandle Win32 IOCTL、ETW 监听、ServiceTag 缓存与安全进程/服务操作
+│   └── DiskWatcher.App/                # WPF Fluent 桌面客户端（分层 ViewModel、零分配对数/线性折线图、诊断对话框、自定义图标）
 └── tests/
-    └── DiskWatcher.Core.Tests/       # xUnit 核心逻辑单元测试（支持 Linux / Windows 跨平台运行）
+    └── DiskWatcher.Core.Tests/         # xUnit 核心逻辑单元测试（支持 Linux / Windows 跨平台运行）
 ```
 
 ## 运行单元测试

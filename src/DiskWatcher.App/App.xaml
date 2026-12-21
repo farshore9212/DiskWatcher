@@ -13,6 +13,9 @@
             <conv:CategoryBadgeBrushConverter x:Key="CategoryBadgeBrushConverter" />
             <conv:OperationBrushConverter x:Key="OperationBrushConverter" />
             <conv:OperationLabelConverter x:Key="OperationLabelConverter" />
+            <conv:IoSourceLabelConverter x:Key="IoSourceLabelConverter" />
+            <conv:DiagnosticSeverityBrushConverter x:Key="DiagnosticSeverityBrushConverter" />
+            <conv:DiagnosticSeverityLabelConverter x:Key="DiagnosticSeverityLabelConverter" />
             <conv:LocalTimeConverter x:Key="LocalTimeConverter" />
             <conv:BoolToOpacityConverter x:Key="BoolToOpacityConverter" />
             <conv:NullToVisibilityConverter x:Key="NullToVisibilityConverter" />
@@ -20,10 +23,11 @@
             <conv:EnumToIntConverter x:Key="EnumToIntConverter" />
             <conv:ValueEqualsConverter x:Key="ValueEqualsConverter" />
 
-            <!-- 语义化读写主题色 -->
+            <!-- 语义化读写与告警主题色 -->
             <SolidColorBrush x:Key="ReadAccentBrush" Color="#0078D4" />
             <SolidColorBrush x:Key="WriteAccentBrush" Color="#E06C1B" />
             <SolidColorBrush x:Key="SuccessAccentBrush" Color="#107C10" />
+            <SolidColorBrush x:Key="WarningAccentBrush" Color="#CA5010" />
             <SolidColorBrush x:Key="DangerAccentBrush" Color="#C42B1C" />
 
             <!-- Fluent 卡片容器样式 -->
@@ -42,7 +46,43 @@
                 <Setter Property="Cursor" Value="Hand" />
             </Style>
 
-            <!-- 数据表格单元格垂直居中与高可读性样式 -->
+            <!-- 可复用胶囊单选筛选按钮样式（消除多处重复 DataTrigger 样板，支持原生键盘方向键导航） -->
+            <Style x:Key="FilterPillRadioStyle" TargetType="RadioButton">
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Padding" Value="10,4" />
+                <Setter Property="Margin" Value="0,0,4,0" />
+                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+                <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="RadioButton">
+                            <Border x:Name="PillBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="5"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="PillBorder" Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="PillBorder" Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+                                    <Setter TargetName="PillBorder" Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+                                    <Setter Property="Foreground" Value="White" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- 数据表格单元格样式 -->
             <Style x:Key="GridCellTextStyle" TargetType="TextBlock">
                 <Setter Property="VerticalAlignment" Value="Center" />
                 <Setter Property="TextTrimming" Value="CharacterEllipsis" />

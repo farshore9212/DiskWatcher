@@ -54,7 +54,7 @@ public sealed class NtPathTranslatorTests
     {
         var translator = CreateSampleTranslator();
 
-        string result = translator.Translate(@"\Users\Alice\Documents\report.xlsx", fallbackDriveLetter: "D:");
+        string result = translator.Translate(@"\Users\Alice\Documents\report.xlsx", fallbackMountPrefix: "D:");
 
         Assert.Equal(@"D:\Users\Alice\Documents\report.xlsx", result);
     }
@@ -64,7 +64,7 @@ public sealed class NtPathTranslatorTests
     {
         var translator = CreateSampleTranslator();
 
-        string result = translator.Translate(@"\Device\Mup\server\share\file.txt", fallbackDriveLetter: "C:");
+        string result = translator.Translate(@"\Device\Mup\server\share\file.txt", fallbackMountPrefix: "C:");
 
         Assert.Equal(@"\Device\Mup\server\share\file.txt", result);
     }

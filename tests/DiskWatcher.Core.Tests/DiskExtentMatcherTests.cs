@@ -9,6 +9,7 @@ public sealed class DiskExtentMatcherTests
     private static readonly VolumeInfo VolC = new()
     {
         DriveLetter = "C:",
+        MountPaths = [@"C:\"],
         VolumeLabel = "System",
         FileSystem = "NTFS",
         NtDevicePath = @"\Device\HarddiskVolume2",
@@ -18,6 +19,7 @@ public sealed class DiskExtentMatcherTests
     private static readonly VolumeInfo VolD = new()
     {
         DriveLetter = "D:",
+        MountPaths = [@"D:\"],
         VolumeLabel = "Games",
         FileSystem = "NTFS",
         NtDevicePath = @"\Device\HarddiskVolume4",
@@ -27,10 +29,26 @@ public sealed class DiskExtentMatcherTests
     private static readonly VolumeInfo VolE = new()
     {
         DriveLetter = "E:",
+        MountPaths = [@"E:\"],
         VolumeLabel = "Archive",
         FileSystem = "exFAT",
         NtDevicePath = @"\Device\HarddiskVolume5",
         Extents = [new DiskExtent(1, 3_048_576, 4_000_000)]
+    };
+
+    // 挂载到 NTFS 文件夹且跨 Disk 1 与 Disk 2 的跨区卷
+    private static readonly VolumeInfo VolSpannedMount = new()
+    {
+        DriveLetter = string.Empty,
+        MountPaths = [@"C:\Mounts\Pool\"],
+        VolumeLabel = "Pool",
+        FileSystem = "NTFS",
+        NtDevicePath = @"\Device\HarddiskVolume9",
+        Extents =
+        [
+            new DiskExtent(1, 8_000_000, 1_000_000),
+            new DiskExtent(2, 1_048_576, 2_000_000)
+        ]
     };
 
     private static readonly DiskInfo Disk0 = new()
@@ -46,10 +64,18 @@ public sealed class DiskExtentMatcherTests
         DiskNumber = 1,
         Model = "WD Black 4TB",
         BusType = "SATA",
-        Volumes = [VolD, VolE]
+        Volumes = [VolD, VolE, VolSpannedMount]
     };
 
-    private static DiskExtentMatcher CreateMatcher() => new([Disk0, Disk1]);
+    private static readonly DiskInfo Disk2 = new()
+    {
+        DiskNumber = 2,
+        Model = "Seagate Exos 8TB",
+        BusType = "SATA",
+        Volumes = [VolSpannedMount]
+    };
+
+    private static DiskExtentMatcher CreateMatcher() => new([Disk0, Disk1, Disk2]);
 
     [Fact]
     public void Match_PhysicalDiskTarget_MatchesBothPartitionsAndUnmountedSectorsOnDisk1()
@@ -57,21 +83,18 @@ public sealed class DiskExtentMatcherTests
         var matcher = CreateMatcher();
         var target = MonitorTarget.ForPhysicalDisk(Disk1);
 
-        // 命中 D: 卷区段
         var evD = new DiskIoEvent(DateTimeOffset.UtcNow, 1, 1_048_576, 4096, IoOperation.Read, IoEventSource.PhysicalDisk, 100, 200, @"\Steam\game.pak", 1.2);
         var matchD = matcher.Match(in evD, target);
         Assert.True(matchD.IsTargetMatch);
         Assert.Equal("D:", matchD.ResolvedDriveLetter);
         Assert.Equal(@"D:\Steam\game.pak", matchD.DisplayPath);
 
-        // 命中 Disk 1 上未分配盘符的起始扇区（如 GPT/保留区）
         var evRaw = new DiskIoEvent(DateTimeOffset.UtcNow, 1, 512, 4096, IoOperation.Write, IoEventSource.PhysicalDisk, 4, 8, string.Empty, 0.5);
         var matchRaw = matcher.Match(in evRaw, target);
         Assert.True(matchRaw.IsTargetMatch);
         Assert.Equal(1, matchRaw.ResolvedDiskNumber);
         Assert.Null(matchRaw.ResolvedDriveLetter);
 
-        // Disk 0 的事件不应命中 Disk 1
         var evDisk0 = new DiskIoEvent(DateTimeOffset.UtcNow, 0, 120_000, 4096, IoOperation.Read, IoEventSource.PhysicalDisk, 100, 200, @"\Windows\win.ini", 0.3);
         Assert.False(matcher.Match(in evDisk0, target).IsTargetMatch);
     }
@@ -82,7 +105,6 @@ public sealed class DiskExtentMatcherTests
         var matcher = CreateMatcher();
         var targetD = MonitorTarget.ForVolume(VolD);
 
-        // D: 区段为 [1_048_576, 3_048_576)
         var startEdge = new DiskIoEvent(DateTimeOffset.UtcNow, 1, 1_048_576, 4096, IoOperation.Read, IoEventSource.PhysicalDisk, 10, 20, "", 0);
         var lastByte = new DiskIoEvent(DateTimeOffset.UtcNow, 1, 3_048_575, 4096, IoOperation.Read, IoEventSource.PhysicalDisk, 10, 20, "", 0);
         var nextVolumeStart = new DiskIoEvent(DateTimeOffset.UtcNow, 1, 3_048_576, 4096, IoOperation.Read, IoEventSource.PhysicalDisk, 10, 20, "", 0);
@@ -105,7 +127,7 @@ public sealed class DiskExtentMatcherTests
         var ev = new DiskIoEvent(
             DateTimeOffset.UtcNow,
             DiskNumber: -1,
-            ByteOffset: 0,
+            ByteOffset: -1,
             TransferSizeBytes: 65536,
             Operation: IoOperation.Write,
             Source: IoEventSource.LogicalFile,
@@ -121,5 +143,48 @@ public sealed class DiskExtentMatcherTests
         Assert.Equal(@"E:\Backup\db.bak", resDisk.DisplayPath);
 
         Assert.True(matcher.Match(in ev, targetE).IsTargetMatch);
+    }
+
+    [Fact]
+    public void Match_SpannedFolderMountVolume_MatchesBothPhysicalDisksAndBeatsParentCDrive()
+    {
+        var matcher = CreateMatcher();
+        var targetDisk2 = MonitorTarget.ForPhysicalDisk(Disk2);
+        var targetPool = MonitorTarget.ForVolume(VolSpannedMount);
+        var targetC = MonitorTarget.ForVolume(VolC);
+
+        // 逻辑文件事件访问挂载在 C:\Mounts\Pool 下的跨区卷
+        var evLogical = new DiskIoEvent(
+            DateTimeOffset.UtcNow,
+            DiskNumber: -1,
+            ByteOffset: -1,
+            TransferSizeBytes: 16384,
+            Operation: IoOperation.Read,
+            Source: IoEventSource.LogicalFile,
+            ProcessId: 700,
+            ThreadId: 701,
+            RawFilePath: @"C:\Mounts\Pool\video.mkv",
+            ElapsedTimeMs: 0);
+
+        Assert.True(matcher.Match(in evLogical, targetPool).IsTargetMatch);
+        Assert.True(matcher.Match(in evLogical, targetDisk2).IsTargetMatch);
+        Assert.False(matcher.Match(in evLogical, targetC).IsTargetMatch);
+
+        // 物理事件落在该卷位于 Disk 2 的区段上，卷相对路径应补全为 C:\Mounts\Pool\...
+        var evDisk2 = new DiskIoEvent(
+            DateTimeOffset.UtcNow,
+            DiskNumber: 2,
+            ByteOffset: 1_500_000,
+            TransferSizeBytes: 4096,
+            Operation: IoOperation.Write,
+            Source: IoEventSource.PhysicalDisk,
+            ProcessId: 700,
+            ThreadId: 701,
+            RawFilePath: @"\video.mkv",
+            ElapsedTimeMs: 0.7);
+
+        var res = matcher.Match(in evDisk2, targetPool);
+        Assert.True(res.IsTargetMatch);
+        Assert.Equal(@"C:\Mounts\Pool\video.mkv", res.DisplayPath);
     }
 }

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using DiskWatcher.Core.Diagnostics;
 using DiskWatcher.Windows.Native;
 
 namespace DiskWatcher.Windows.Processes;
@@ -11,23 +12,33 @@ public sealed record ServiceResolution(
     bool IsSharedHostFallback);
 
 /// <summary>
-/// 维护运行中 Windows 服务与 PID 的映射，并在遇到共享 svchost.exe 时通过读取线程 TEB.SubProcessTag
-/// 与 sechost.dll!I_QueryTagInformation 精准还原到具体单个服务。
+/// 维护运行中 Windows 服务与 PID 的映射，并在遇到共享 svchost.exe 时通过线程 TEB.SubProcessTag + I_QueryTagInformation 精准还原具体服务：
+/// - SCM 刷新完全异步后台化，绝不阻塞事件处理线程；
+/// - 正确处理 EnumServicesStatusExW 的 ERROR_MORE_DATA 多轮拉取；
+/// - 对共享 svchost 线程引入 1 秒短 TTL 缓存（线程退出时即时清理），避免高 IOPS 下重复跨进程内存读取。
 /// </summary>
 public sealed class WindowsServiceCatalog
 {
     public sealed record ServiceEntry(string ServiceName, string DisplayName, int ProcessId);
 
+    private readonly record struct CachedThreadService(ServiceResolution? Resolution, long CachedAtTicks);
+
+    private static readonly TimeSpan ScmRefreshInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ThreadTagCacheTtl = TimeSpan.FromSeconds(1);
+
     private readonly object _refreshLock = new();
-    private readonly TimeSpan _refreshInterval = TimeSpan.FromSeconds(5);
-    private readonly ConcurrentDictionary<(int Pid, uint Tag), string> _tagCache = new();
+    private readonly IDiagnosticsSink? _diagnostics;
+    private readonly ConcurrentDictionary<(int Pid, uint Tag), string> _tagNameCache = new();
+    private readonly ConcurrentDictionary<int, CachedThreadService> _threadResolutionCache = new();
 
-    private Dictionary<int, ServiceEntry[]> _servicesByPid = new();
-    private Dictionary<string, ServiceEntry> _servicesByName = new(StringComparer.OrdinalIgnoreCase);
+    private volatile Dictionary<int, ServiceEntry[]> _servicesByPid = new();
+    private volatile Dictionary<string, ServiceEntry> _servicesByName = new(StringComparer.OrdinalIgnoreCase);
     private long _lastRefreshTicks;
+    private int _backgroundRefreshInFlight;
 
-    public WindowsServiceCatalog()
+    public WindowsServiceCatalog(IDiagnosticsSink? diagnostics = null)
     {
+        _diagnostics = diagnostics;
         Refresh();
     }
 
@@ -38,11 +49,25 @@ public sealed class WindowsServiceCatalog
             var (byPid, byName) = QueryRunningServices();
             _servicesByPid = byPid;
             _servicesByName = byName;
-            _lastRefreshTicks = Stopwatch.GetTimestamp();
-            if (_tagCache.Count > 2048)
+            Interlocked.Exchange(ref _lastRefreshTicks, Stopwatch.GetTimestamp());
+
+            if (_tagNameCache.Count > 2048)
             {
-                _tagCache.Clear();
+                _tagNameCache.Clear();
             }
+
+            if (_threadResolutionCache.Count > 4096)
+            {
+                _threadResolutionCache.Clear();
+            }
+        }
+    }
+
+    public void NotifyThreadStopped(int threadId)
+    {
+        if (threadId > 0)
+        {
+            _threadResolutionCache.TryRemove(threadId, out _);
         }
     }
 
@@ -53,7 +78,7 @@ public sealed class WindowsServiceCatalog
             return null;
         }
 
-        EnsureFresh();
+        TriggerBackgroundRefreshIfStale();
 
         var byPid = _servicesByPid;
         if (!byPid.TryGetValue(processId, out var services) || services.Length == 0)
@@ -67,20 +92,30 @@ public sealed class WindowsServiceCatalog
             return new ServiceResolution(services[0].ServiceName, services[0].DisplayName, IsSharedHostFallback: false);
         }
 
-        // 共享 svchost.exe：通过发起 I/O 的线程 TEB.SubProcessTag 解析具体服务名
+        // 共享 svchost.exe：先查 1 秒短 TTL 线程服务标签缓存，避免每秒数千次跨进程 ReadProcessMemory
         if (threadId > 0)
         {
-            uint serviceTag = TryReadThreadServiceTag(processId, threadId);
-            if (serviceTag != 0)
+            long nowTicks = Stopwatch.GetTimestamp();
+            if (_threadResolutionCache.TryGetValue(threadId, out var cached) &&
+                Stopwatch.GetElapsedTime(cached.CachedAtTicks, nowTicks) < ThreadTagCacheTtl)
             {
-                string? resolvedName = ResolveServiceNameFromTag(processId, serviceTag);
-                if (!string.IsNullOrWhiteSpace(resolvedName))
+                if (cached.Resolution is not null)
                 {
-                    var byName = _servicesByName;
-                    string displayName = byName.TryGetValue(resolvedName, out var entry)
-                        ? entry.DisplayName
-                        : resolvedName;
-                    return new ServiceResolution(resolvedName, displayName, IsSharedHostFallback: false);
+                    return cached.Resolution;
+                }
+            }
+            else
+            {
+                ServiceResolution? resolved = ResolveSharedHostThread(processId, threadId);
+                if (_threadResolutionCache.Count >= 4096)
+                {
+                    _threadResolutionCache.Clear();
+                }
+                _threadResolutionCache[threadId] = new CachedThreadService(resolved, nowTicks);
+
+                if (resolved is not null)
+                {
+                    return resolved;
                 }
             }
         }
@@ -96,37 +131,61 @@ public sealed class WindowsServiceCatalog
             IsSharedHostFallback: true);
     }
 
-    private void EnsureFresh()
+    private ServiceResolution? ResolveSharedHostThread(int processId, int threadId)
     {
-        long now = Stopwatch.GetTimestamp();
-        if (_lastRefreshTicks != 0 && Stopwatch.GetElapsedTime(_lastRefreshTicks, now) < _refreshInterval)
+        uint serviceTag = TryReadThreadServiceTag(processId, threadId);
+        if (serviceTag == 0)
+        {
+            return null;
+        }
+
+        string? resolvedName = ResolveServiceNameFromTag(processId, serviceTag);
+        if (string.IsNullOrWhiteSpace(resolvedName))
+        {
+            return null;
+        }
+
+        var byName = _servicesByName;
+        string displayName = byName.TryGetValue(resolvedName, out var entry)
+            ? entry.DisplayName
+            : resolvedName;
+        return new ServiceResolution(resolvedName, displayName, IsSharedHostFallback: false);
+    }
+
+    private void TriggerBackgroundRefreshIfStale()
+    {
+        long last = Interlocked.Read(ref _lastRefreshTicks);
+        if (last != 0 && Stopwatch.GetElapsedTime(last) < ScmRefreshInterval)
         {
             return;
         }
 
-        if (Monitor.TryEnter(_refreshLock))
+        if (Interlocked.CompareExchange(ref _backgroundRefreshInFlight, 1, 0) != 0)
+        {
+            return;
+        }
+
+        _ = Task.Run(() =>
         {
             try
             {
-                if (_lastRefreshTicks == 0 || Stopwatch.GetElapsedTime(_lastRefreshTicks, now) >= _refreshInterval)
-                {
-                    var (byPid, byName) = QueryRunningServices();
-                    _servicesByPid = byPid;
-                    _servicesByName = byName;
-                    _lastRefreshTicks = Stopwatch.GetTimestamp();
-                }
+                Refresh();
+            }
+            catch (Exception ex)
+            {
+                _diagnostics?.Log(DiagnosticSeverity.Warning, "ServiceCatalog", $"后台刷新 Windows 服务列表失败：{ex.Message}");
             }
             finally
             {
-                Monitor.Exit(_refreshLock);
+                Interlocked.Exchange(ref _backgroundRefreshInFlight, 0);
             }
-        }
+        });
     }
 
     private string? ResolveServiceNameFromTag(int processId, uint serviceTag)
     {
         var cacheKey = (processId, serviceTag);
-        if (_tagCache.TryGetValue(cacheKey, out var cached))
+        if (_tagNameCache.TryGetValue(cacheKey, out var cached))
         {
             return cached;
         }
@@ -134,7 +193,7 @@ public sealed class WindowsServiceCatalog
         string? serviceName = Advapi32Native.TryQueryServiceNameFromTag(processId, serviceTag);
         if (!string.IsNullOrWhiteSpace(serviceName))
         {
-            _tagCache[cacheKey] = serviceName;
+            _tagNameCache[cacheKey] = serviceName;
         }
 
         return serviceName;
@@ -142,8 +201,8 @@ public sealed class WindowsServiceCatalog
 
     private static uint TryReadThreadServiceTag(int processId, int threadId)
     {
-        IntPtr threadHandle = Kernel32Native.OpenThread(Kernel32Native.THREAD_QUERY_LIMITED_INFORMATION, false, threadId);
-        if (threadHandle == IntPtr.Zero)
+        using var threadHandle = Kernel32Native.OpenThread(Kernel32Native.THREAD_QUERY_LIMITED_INFORMATION, false, threadId);
+        if (threadHandle.IsInvalid)
         {
             return 0;
         }
@@ -163,83 +222,58 @@ public sealed class WindowsServiceCatalog
                 return 0;
             }
 
-            IntPtr processHandle = Kernel32Native.OpenProcess(
+            using var processHandle = Kernel32Native.OpenProcess(
                 Kernel32Native.PROCESS_VM_READ | Kernel32Native.PROCESS_QUERY_LIMITED_INFORMATION,
                 false,
                 processId);
-            if (processHandle == IntPtr.Zero)
+            if (processHandle.IsInvalid)
             {
                 return 0;
             }
 
-            try
+            IntPtr tagAddress = IntPtr.Add(tbi.TebBaseAddress, NtdllNative.TebSubProcessTagOffset);
+            if (Kernel32Native.ReadProcessMemory(
+                    processHandle,
+                    tagAddress,
+                    out IntPtr rawTag,
+                    (nuint)IntPtr.Size,
+                    out nuint bytesRead) &&
+                bytesRead == (nuint)IntPtr.Size)
             {
-                IntPtr tagAddress = IntPtr.Add(tbi.TebBaseAddress, NtdllNative.TebSubProcessTagOffset);
-                if (Kernel32Native.ReadProcessMemory(
-                        processHandle,
-                        tagAddress,
-                        out IntPtr rawTag,
-                        (nuint)IntPtr.Size,
-                        out nuint bytesRead) &&
-                    bytesRead == (nuint)IntPtr.Size)
-                {
-                    return unchecked((uint)rawTag.ToInt64());
-                }
-            }
-            finally
-            {
-                Kernel32Native.CloseHandle(processHandle);
+                return unchecked((uint)rawTag.ToInt64());
             }
         }
         catch
         {
             // 受保护进程或已退出线程安全忽略
         }
-        finally
-        {
-            Kernel32Native.CloseHandle(threadHandle);
-        }
 
         return 0;
     }
 
-    private static (Dictionary<int, ServiceEntry[]> ByPid, Dictionary<string, ServiceEntry> ByName) QueryRunningServices()
+    private (Dictionary<int, ServiceEntry[]> ByPid, Dictionary<string, ServiceEntry> ByName) QueryRunningServices()
     {
         var byPidBuilder = new Dictionary<int, List<ServiceEntry>>();
         var byName = new Dictionary<string, ServiceEntry>(StringComparer.OrdinalIgnoreCase);
 
-        IntPtr scm = Advapi32Native.OpenSCManagerW(null, null, Advapi32Native.SC_MANAGER_ENUMERATE_SERVICE);
-        if (scm == IntPtr.Zero)
+        using var scm = Advapi32Native.OpenSCManagerW(null, null, Advapi32Native.SC_MANAGER_ENUMERATE_SERVICE);
+        if (scm.IsInvalid)
         {
+            _diagnostics?.Log(DiagnosticSeverity.Warning, "ServiceCatalog", $"OpenSCManagerW 失败 (Win32={Marshal.GetLastWin32Error()})。");
             return (new Dictionary<int, ServiceEntry[]>(), byName);
         }
 
+        uint resumeHandle = 0;
+        uint bufferSize = 64 * 1024;
+        IntPtr buffer = Marshal.AllocHGlobal((int)bufferSize);
+
         try
         {
-            uint resumeHandle = 0;
-            Advapi32Native.EnumServicesStatusExW(
-                scm,
-                Advapi32Native.SC_ENUM_PROCESS_INFO,
-                Advapi32Native.SERVICE_WIN32,
-                Advapi32Native.SERVICE_ACTIVE,
-                IntPtr.Zero,
-                0,
-                out uint bytesNeeded,
-                out _,
-                ref resumeHandle,
-                null);
+            int structSize = Marshal.SizeOf<Advapi32Native.ENUM_SERVICE_STATUS_PROCESS>();
 
-            if (bytesNeeded == 0)
+            // 循环处理 ERROR_MORE_DATA，确保在安装数百个服务的主机上完整枚举
+            while (true)
             {
-                return (new Dictionary<int, ServiceEntry[]>(), byName);
-            }
-
-            // 预留额外空间以防服务数量在两次调用之间变化
-            uint bufferSize = bytesNeeded + 4096;
-            IntPtr buffer = Marshal.AllocHGlobal((int)bufferSize);
-            try
-            {
-                resumeHandle = 0;
                 bool ok = Advapi32Native.EnumServicesStatusExW(
                     scm,
                     Advapi32Native.SC_ENUM_PROCESS_INFO,
@@ -247,17 +281,18 @@ public sealed class WindowsServiceCatalog
                     Advapi32Native.SERVICE_ACTIVE,
                     buffer,
                     bufferSize,
-                    out _,
+                    out uint bytesNeeded,
                     out uint returnedCount,
                     ref resumeHandle,
                     null);
 
-                if (!ok && Marshal.GetLastWin32Error() != Advapi32Native.ERROR_MORE_DATA)
+                int err = ok ? 0 : Marshal.GetLastWin32Error();
+                if (!ok && err != Advapi32Native.ERROR_MORE_DATA)
                 {
-                    return (new Dictionary<int, ServiceEntry[]>(), byName);
+                    _diagnostics?.Log(DiagnosticSeverity.Warning, "ServiceCatalog", $"EnumServicesStatusExW 失败 (Win32={err})。");
+                    break;
                 }
 
-                int structSize = Marshal.SizeOf<Advapi32Native.ENUM_SERVICE_STATUS_PROCESS>();
                 for (int i = 0; i < returnedCount; i++)
                 {
                     var item = Marshal.PtrToStructure<Advapi32Native.ENUM_SERVICE_STATUS_PROCESS>(
@@ -284,17 +319,34 @@ public sealed class WindowsServiceCatalog
                         list = [];
                         byPidBuilder[pid] = list;
                     }
-                    list.Add(entry);
+
+                    if (!list.Any(e => string.Equals(e.ServiceName, serviceName, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        list.Add(entry);
+                    }
                 }
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(buffer);
+
+                if (ok)
+                {
+                    break;
+                }
+
+                // 若当前缓冲区连 1 条都放不下，则按 bytesNeeded 扩容后继续
+                if (returnedCount == 0 && bytesNeeded > bufferSize && bytesNeeded <= 4 * 1024 * 1024)
+                {
+                    Marshal.FreeHGlobal(buffer);
+                    bufferSize = bytesNeeded + 4096;
+                    buffer = Marshal.AllocHGlobal((int)bufferSize);
+                }
+                else if (returnedCount == 0)
+                {
+                    break;
+                }
             }
         }
         finally
         {
-            Advapi32Native.CloseServiceHandle(scm);
+            Marshal.FreeHGlobal(buffer);
         }
 
         var byPid = new Dictionary<int, ServiceEntry[]>(byPidBuilder.Count);

@@ -22,6 +22,7 @@ public sealed class ActivityLogBufferTests
                 1000 + i,
                 null,
                 i % 2 == 0 ? IoOperation.Write : IoOperation.Read,
+                IoEventSource.PhysicalDisk,
                 i * 1024,
                 0.5,
                 "D:",
@@ -47,9 +48,9 @@ public sealed class ActivityLogBufferTests
         var buffer = new ActivityLogBuffer(capacity: 20);
         var now = DateTimeOffset.UtcNow;
 
-        buffer.Add(new ActivityLogEntry(now, ProcessCategory.WindowsService, "Windows Search (WSearch)", "SearchIndexer.exe", 900, "WSearch", IoOperation.Read, 4096, 0.2, "D:", @"D:\Docs\notes.md"));
-        buffer.Add(new ActivityLogEntry(now.AddMilliseconds(10), ProcessCategory.Application, "chrome.exe", "chrome.exe", 2000, null, IoOperation.Write, 8192, 0.4, "D:", @"D:\Downloads\video.mp4"));
-        buffer.Add(new ActivityLogEntry(now.AddMilliseconds(20), ProcessCategory.WindowsService, "Windows Update (wuauserv)", "svchost.exe", 1200, "wuauserv", IoOperation.Write, 65536, 1.1, "D:", @"D:\Updates\kb.msu"));
+        buffer.Add(new ActivityLogEntry(now, ProcessCategory.WindowsService, "Windows Search (WSearch)", "SearchIndexer.exe", 900, "WSearch", IoOperation.Read, IoEventSource.PhysicalDisk, 4096, 0.2, "D:", @"D:\Docs\notes.md"));
+        buffer.Add(new ActivityLogEntry(now.AddMilliseconds(10), ProcessCategory.Application, "chrome.exe", "chrome.exe", 2000, null, IoOperation.Write, IoEventSource.LogicalFile, 8192, 0.4, "D:", @"D:\Downloads\video.mp4"));
+        buffer.Add(new ActivityLogEntry(now.AddMilliseconds(20), ProcessCategory.WindowsService, "Windows Update (wuauserv)", "svchost.exe", 1200, "wuauserv", IoOperation.Write, IoEventSource.PhysicalDisk, 65536, 1.1, "D:", @"D:\Updates\kb.msu"));
 
         var serviceWrites = buffer.QueryLatest(
             searchText: "wuauserv",

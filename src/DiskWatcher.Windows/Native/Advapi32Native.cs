@@ -81,10 +81,14 @@ internal static class Advapi32Native
         // Windows 8.1 / 10 / 11 优先从 sechost.dll 加载，回退至 advapi32.dll
         foreach (string dllName in new[] { "sechost.dll", "advapi32.dll" })
         {
-            if (NativeLibrary.TryLoad(dllName, out var moduleHandle) &&
-                NativeLibrary.TryGetExport(moduleHandle, "I_QueryTagInformation", out var procAddress))
+            if (NativeLibrary.TryLoad(dllName, out var moduleHandle))
             {
-                return Marshal.GetDelegateForFunctionPointer<QueryTagInformationDelegate>(procAddress);
+                if (NativeLibrary.TryGetExport(moduleHandle, "I_QueryTagInformation", out var procAddress))
+                {
+                    return Marshal.GetDelegateForFunctionPointer<QueryTagInformationDelegate>(procAddress);
+                }
+
+                NativeLibrary.Free(moduleHandle);
             }
         }
 
@@ -130,29 +134,34 @@ internal static class Advapi32Native
         }
         catch
         {
-            // 某些受保护服务或瞬态线程可能返回非零状态，安全忽略并回退到 PID 级别解析
+            // 受保护服务或瞬态线程安全忽略
         }
 
         return null;
     }
 
     /// <summary>
-    /// 尝试启用 SeDebugPrivilege 以增强对高权限系统进程/服务线程信息的可见性（失败时静默降级）。
+    /// 尝试启用 SeDebugPrivilege 并严格校验 GetLastWin32Error() == 0（避免 ERROR_NOT_ALL_ASSIGNED 误判成功）。
     /// </summary>
-    public static bool TryEnableDebugPrivilege()
+    public static bool TryEnableDebugPrivilege(out int win32Error)
     {
+        win32Error = 0;
+
         if (!OpenProcessToken(
                 Kernel32Native.GetCurrentProcess(),
                 TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
-                out var tokenHandle))
+                out var tokenHandle) || tokenHandle.IsInvalid)
         {
+            win32Error = Marshal.GetLastWin32Error();
+            tokenHandle?.Dispose();
             return false;
         }
 
-        try
+        using (tokenHandle)
         {
             if (!LookupPrivilegeValueW(null, "SeDebugPrivilege", out var luid))
             {
+                win32Error = Marshal.GetLastWin32Error();
                 return false;
             }
 
@@ -166,16 +175,14 @@ internal static class Advapi32Native
                 }
             };
 
-            return AdjustTokenPrivileges(tokenHandle, false, ref privileges, 0, IntPtr.Zero, IntPtr.Zero);
-        }
-        finally
-        {
-            Kernel32Native.CloseHandle(tokenHandle);
+            bool adjusted = AdjustTokenPrivileges(tokenHandle, false, ref privileges, 0, IntPtr.Zero, IntPtr.Zero);
+            win32Error = Marshal.GetLastWin32Error();
+            return adjusted && win32Error == 0;
         }
     }
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    public static extern IntPtr OpenSCManagerW(
+    public static extern SafeScmHandle OpenSCManagerW(
         string? lpMachineName,
         string? lpDatabaseName,
         uint dwDesiredAccess);
@@ -183,7 +190,7 @@ internal static class Advapi32Native
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool EnumServicesStatusExW(
-        IntPtr hSCManager,
+        SafeScmHandle hSCManager,
         int infoLevel,
         uint dwServiceType,
         uint dwServiceState,
@@ -203,7 +210,7 @@ internal static class Advapi32Native
     public static extern bool OpenProcessToken(
         IntPtr processHandle,
         uint desiredAccess,
-        out IntPtr tokenHandle);
+        out SafeKernelHandle tokenHandle);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -215,7 +222,7 @@ internal static class Advapi32Native
     [DllImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool AdjustTokenPrivileges(
-        IntPtr tokenHandle,
+        SafeKernelHandle tokenHandle,
         [MarshalAs(UnmanagedType.Bool)] bool disableAllPrivileges,
         ref TOKEN_PRIVILEGES newState,
         uint bufferLength,

@@ -40,7 +40,7 @@ internal static class NtdllNative
 
     [DllImport("ntdll.dll")]
     public static extern int NtQueryInformationThread(
-        IntPtr threadHandle,
+        SafeKernelHandle threadHandle,
         int threadInformationClass,
         ref THREAD_BASIC_INFORMATION threadInformation,
         int threadInformationLength,
@@ -48,7 +48,7 @@ internal static class NtdllNative
 
     [DllImport("ntdll.dll")]
     public static extern int NtQueryInformationProcess(
-        IntPtr processHandle,
+        SafeKernelHandle processHandle,
         int processInformationClass,
         IntPtr processInformation,
         int processInformationLength,

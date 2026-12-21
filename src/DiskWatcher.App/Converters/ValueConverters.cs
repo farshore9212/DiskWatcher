@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Data;
 using System.Windows.Media;
+using DiskWatcher.Core.Diagnostics;
 using DiskWatcher.Core.Formatting;
 using DiskWatcher.Core.Models;
 
@@ -108,6 +109,58 @@ public sealed class OperationLabelConverter : IValueConverter
         Binding.DoNothing;
 }
 
+public sealed class IoSourceLabelConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is IoEventSource src && src == IoEventSource.LogicalFile ? "缓存/逻辑" : "物理盘";
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        Binding.DoNothing;
+}
+
+public sealed class DiagnosticSeverityBrushConverter : IValueConverter
+{
+    private static readonly SolidColorBrush InfoBrush = Freeze(Color.FromRgb(0x00, 0x78, 0xD4));
+    private static readonly SolidColorBrush WarningBrush = Freeze(Color.FromRgb(0xCA, 0x50, 0x10));
+    private static readonly SolidColorBrush ErrorBrush = Freeze(Color.FromRgb(0xC4, 0x2B, 0x1C));
+
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is DiagnosticSeverity s
+            ? s switch
+            {
+                DiagnosticSeverity.Error => ErrorBrush,
+                DiagnosticSeverity.Warning => WarningBrush,
+                _ => InfoBrush
+            }
+            : InfoBrush;
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        Binding.DoNothing;
+
+    private static SolidColorBrush Freeze(Color c)
+    {
+        var b = new SolidColorBrush(c);
+        b.Freeze();
+        return b;
+    }
+}
+
+public sealed class DiagnosticSeverityLabelConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is DiagnosticSeverity s
+            ? s switch
+            {
+                DiagnosticSeverity.Error => "错误",
+                DiagnosticSeverity.Warning => "警告",
+                _ => "信息"
+            }
+            : "信息";
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        Binding.DoNothing;
+}
+
 public sealed class LocalTimeConverter : IValueConverter
 {
     public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
@@ -177,7 +230,21 @@ public sealed class ValueEqualsConverter : IValueConverter
     public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
         string.Equals(value?.ToString(), parameter?.ToString(), StringComparison.OrdinalIgnoreCase);
 
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        Binding.DoNothing;
-}
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        if (value is bool isChecked && isChecked && parameter is not null)
+        {
+            if (targetType.IsEnum && Enum.TryParse(targetType, parameter.ToString(), ignoreCase: true, out var parsed))
+            {
+                return parsed;
+            }
 
+            if (targetType == typeof(int) && int.TryParse(parameter.ToString(), out int intVal))
+            {
+                return intVal;
+            }
+        }
+
+        return Binding.DoNothing;
+    }
+}

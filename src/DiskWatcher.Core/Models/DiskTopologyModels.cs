@@ -22,12 +22,15 @@ public readonly record struct DiskExtent(int DiskNumber, long StartingOffset, lo
 }
 
 /// <summary>
-/// 逻辑卷/盘符元数据与物理区段映射。
+/// 逻辑卷/盘符元数据与物理区段映射（支持盘符、NTFS 目录挂载点以及无盘符分区）。
 /// </summary>
 public sealed record VolumeInfo
 {
-    /// <summary>标准化盘符，例如 "D:"；若卷未挂载盘符则为空字符串。</summary>
+    /// <summary>标准化主盘符，例如 "D:"；若仅挂载于目录或无盘符则为空字符串。</summary>
     public required string DriveLetter { get; init; }
+
+    /// <summary>卷的所有挂载路径（含主盘符如 "D:\" 以及 NTFS 目录挂载点如 "C:\Mounts\Data\"）。</summary>
+    public IReadOnlyList<string> MountPaths { get; init; } = [];
 
     /// <summary>卷标名称，例如 "Data"、"系统"。</summary>
     public string VolumeLabel { get; init; } = string.Empty;
@@ -44,13 +47,43 @@ public sealed record VolumeInfo
     /// <summary>卷可用空间（字节）。</summary>
     public long FreeSpaceBytes { get; init; }
 
-    /// <summary>该卷所映射的物理硬盘区段列表。</summary>
+    /// <summary>该卷所映射的物理硬盘区段列表（支持跨区卷/动态卷跨多块物理硬盘）。</summary>
     public IReadOnlyList<DiskExtent> Extents { get; init; } = [];
 
-    public string DisplayTitle =>
-        string.IsNullOrWhiteSpace(VolumeLabel)
-            ? (string.IsNullOrWhiteSpace(DriveLetter) ? NtDevicePath : DriveLetter)
-            : $"{DriveLetter} ({VolumeLabel})";
+    /// <summary>用于路径转换与展示的首选挂载前缀（优先盘符，其次目录挂载点）。</summary>
+    public string PrimaryMountPrefix
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(DriveLetter))
+            {
+                return DriveLetter.TrimEnd('\\');
+            }
+
+            if (MountPaths.Count > 0 && !string.IsNullOrWhiteSpace(MountPaths[0]))
+            {
+                return MountPaths[0].TrimEnd('\\');
+            }
+
+            return string.Empty;
+        }
+    }
+
+    public string DisplayTitle
+    {
+        get
+        {
+            string anchor = !string.IsNullOrWhiteSpace(PrimaryMountPrefix)
+                ? PrimaryMountPrefix
+                : string.IsNullOrWhiteSpace(NtDevicePath)
+                    ? "未挂载卷"
+                    : NtDevicePath;
+
+            return string.IsNullOrWhiteSpace(VolumeLabel)
+                ? anchor
+                : $"{anchor} ({VolumeLabel})";
+        }
+    }
 }
 
 /// <summary>
@@ -69,12 +102,12 @@ public sealed record DiskInfo
     {
         get
         {
-            var letters = Volumes
-                .Select(v => v.DriveLetter)
+            var anchors = Volumes
+                .Select(v => v.PrimaryMountPrefix)
                 .Where(l => !string.IsNullOrWhiteSpace(l))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
-            return letters.Length > 0 ? string.Join(", ", letters) : "无盘符";
+            return anchors.Length > 0 ? string.Join(", ", anchors) : "无盘符";
         }
     }
 

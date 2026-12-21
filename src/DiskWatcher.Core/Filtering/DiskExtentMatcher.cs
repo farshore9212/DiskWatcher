@@ -18,7 +18,7 @@ public readonly record struct DiskMatchResult(
 }
 
 /// <summary>
-/// 结合物理硬盘区段（DiskNumber + ByteOffset）与 NT 设备路径前缀，将每条 ETW I/O 事件精准归属到物理硬盘与逻辑卷。
+/// 结合物理硬盘区段（DiskNumber + ByteOffset）、跨区卷多盘映射与 NT 设备路径前缀，将每条 ETW I/O 事件精准归属到物理硬盘与逻辑卷。
 /// </summary>
 public sealed class DiskExtentMatcher
 {
@@ -31,6 +31,7 @@ public sealed class DiskExtentMatcher
     {
         ArgumentNullException.ThrowIfNull(disks);
 
+        var seenVolumes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var allVolumes = new List<VolumeInfo>();
         var extentBuckets = new Dictionary<int, List<ExtentEntry>>();
 
@@ -38,7 +39,15 @@ public sealed class DiskExtentMatcher
         {
             foreach (var volume in disk.Volumes)
             {
-                allVolumes.Add(volume);
+                string volKey = !string.IsNullOrWhiteSpace(volume.NtDevicePath)
+                    ? volume.NtDevicePath
+                    : $"{disk.DiskNumber}:{volume.PrimaryMountPrefix}";
+
+                if (seenVolumes.Add(volKey))
+                {
+                    allVolumes.Add(volume);
+                }
+
                 foreach (var extent in volume.Extents)
                 {
                     if (!extentBuckets.TryGetValue(extent.DiskNumber, out var list))
@@ -47,7 +56,10 @@ public sealed class DiskExtentMatcher
                         extentBuckets[extent.DiskNumber] = list;
                     }
 
-                    list.Add(new ExtentEntry(extent, volume));
+                    if (!list.Any(e => e.Extent == extent))
+                    {
+                        list.Add(new ExtentEntry(extent, volume));
+                    }
                 }
             }
         }
@@ -81,9 +93,9 @@ public sealed class DiskExtentMatcher
                 ? resolvedVolume.Extents[0].DiskNumber
                 : -1;
 
-        string? resolvedDriveLetter = string.IsNullOrWhiteSpace(resolvedVolume?.DriveLetter)
+        string? resolvedMount = string.IsNullOrWhiteSpace(resolvedVolume?.PrimaryMountPrefix)
             ? null
-            : resolvedVolume.DriveLetter;
+            : resolvedVolume.PrimaryMountPrefix;
 
         string? resolvedNtDevicePath = string.IsNullOrWhiteSpace(resolvedVolume?.NtDevicePath)
             ? null
@@ -92,8 +104,8 @@ public sealed class DiskExtentMatcher
         string displayPath;
         if (string.IsNullOrWhiteSpace(ioEvent.RawFilePath))
         {
-            displayPath = !string.IsNullOrWhiteSpace(resolvedDriveLetter)
-                ? $"{resolvedDriveLetter}\\<原始扇区 / 文件系统元数据>"
+            displayPath = !string.IsNullOrWhiteSpace(resolvedMount)
+                ? $"{resolvedMount}\\<原始扇区 / 文件系统元数据>"
                 : resolvedDiskNumber >= 0
                     ? $"磁盘 {resolvedDiskNumber} <原始扇区 / 未挂载分区>"
                     : "<未知路径>";
@@ -104,13 +116,13 @@ public sealed class DiskExtentMatcher
         }
         else
         {
-            displayPath = _pathTranslator.Translate(ioEvent.RawFilePath, resolvedDriveLetter);
+            displayPath = _pathTranslator.Translate(ioEvent.RawFilePath, resolvedMount);
         }
 
         bool isTargetMatch = target.Kind switch
         {
             MonitorTargetKind.AllDisks => resolvedDiskNumber >= 0 || resolvedVolume is not null,
-            MonitorTargetKind.PhysicalDisk => target.DiskNumber.HasValue && resolvedDiskNumber == target.DiskNumber.Value,
+            MonitorTargetKind.PhysicalDisk => MatchesPhysicalDiskTarget(target, ioEvent.DiskNumber, resolvedDiskNumber, resolvedVolume),
             MonitorTargetKind.Volume => MatchesVolumeTarget(target, resolvedVolume),
             _ => false
         };
@@ -118,7 +130,7 @@ public sealed class DiskExtentMatcher
         return new DiskMatchResult(
             IsTargetMatch: isTargetMatch,
             ResolvedDiskNumber: resolvedDiskNumber,
-            ResolvedDriveLetter: resolvedDriveLetter,
+            ResolvedDriveLetter: resolvedMount,
             ResolvedNtDevicePath: resolvedNtDevicePath,
             DisplayPath: displayPath);
     }
@@ -154,6 +166,42 @@ public sealed class DiskExtentMatcher
         return null;
     }
 
+    private static bool MatchesPhysicalDiskTarget(
+        MonitorTarget target,
+        int eventDiskNumber,
+        int resolvedDiskNumber,
+        VolumeInfo? resolvedVolume)
+    {
+        if (!target.DiskNumber.HasValue)
+        {
+            return false;
+        }
+
+        int desiredDisk = target.DiskNumber.Value;
+
+        // 物理事件已有明确 DiskNumber 时，严格以事件所在物理盘为准
+        if (eventDiskNumber >= 0)
+        {
+            return eventDiskNumber == desiredDisk;
+        }
+
+        // 逻辑文件事件无物理盘号时，检查所属卷的任意跨区 Extents 是否落在该物理盘上
+        if (resolvedVolume is { Extents.Count: > 0 })
+        {
+            for (int i = 0; i < resolvedVolume.Extents.Count; i++)
+            {
+                if (resolvedVolume.Extents[i].DiskNumber == desiredDisk)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return resolvedDiskNumber == desiredDisk;
+    }
+
     private static bool MatchesVolumeTarget(MonitorTarget target, VolumeInfo? resolvedVolume)
     {
         if (resolvedVolume is null)
@@ -161,18 +209,29 @@ public sealed class DiskExtentMatcher
             return false;
         }
 
-        if (!string.IsNullOrWhiteSpace(target.DriveLetter) &&
-            !string.IsNullOrWhiteSpace(resolvedVolume.DriveLetter) &&
-            string.Equals(target.DriveLetter.TrimEnd('\\'), resolvedVolume.DriveLetter.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
         if (!string.IsNullOrWhiteSpace(target.NtDevicePath) &&
             !string.IsNullOrWhiteSpace(resolvedVolume.NtDevicePath) &&
             string.Equals(target.NtDevicePath.TrimEnd('\\'), resolvedVolume.NtDevicePath.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
         {
             return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(target.DriveLetter))
+        {
+            string desired = target.DriveLetter.TrimEnd('\\');
+            if (!string.IsNullOrWhiteSpace(resolvedVolume.PrimaryMountPrefix) &&
+                string.Equals(desired, resolvedVolume.PrimaryMountPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            for (int i = 0; i < resolvedVolume.MountPaths.Count; i++)
+            {
+                if (string.Equals(desired, resolvedVolume.MountPaths[i].TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
         }
 
         return false;

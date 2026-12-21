@@ -17,11 +17,14 @@ public interface IDiskIoMonitor : IDisposable
 {
     bool IsRunning { get; }
     IoEventSource ActiveSource { get; }
+    long EventsLost { get; }
 
     event Action<DiskIoEvent>? IoEventReceived;
     event Action<int, string>? ProcessStarted;
     event Action<int>? ProcessStopped;
+    event Action<int>? ThreadStopped;
     event Action<string>? MonitorError;
+    event Action<string>? MonitorStoppedUnexpectedly;
 
     void Start(IoEventSource source = IoEventSource.PhysicalDisk);
     void Stop();
@@ -35,6 +38,7 @@ public interface IProcessMetadataResolver
     ProcessIdentity Resolve(int processId, int threadId);
     void NotifyProcessStarted(int processId, string processName);
     void NotifyProcessStopped(int processId);
+    void NotifyThreadStopped(int threadId);
     void RefreshServiceCatalog();
 }
 

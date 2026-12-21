@@ -8,8 +8,10 @@ using DiskWatcher.Core.Models;
 namespace DiskWatcher.App.Controls;
 
 /// <summary>
-/// 轻量级高性能 WPF 矢量实时读写速率折线/面积图控件。
-/// 双通道显示读取（Fluent 蓝）与写入（Fluent 琥珀橙），自动缩放纵轴刻度并支持鼠标悬停十字线查看精确读数。
+/// 零临时数组分配的高性能 WPF 矢量实时读写速率折线/面积图控件：
+/// - 双通道显示读取（Fluent 蓝）与写入（Fluent 琥珀橙）；
+/// - 支持线性刻度与对数刻度切换（避免偶发单秒大峰值压扁其余时段波形）；
+/// - 支持 60 秒 / 5 分钟窗口及鼠标悬停十字线查看精确读数，所有画刷与画笔均冻结缓存。
 /// </summary>
 public sealed class ThroughputChartControl : FrameworkElement
 {
@@ -25,6 +27,12 @@ public sealed class ThroughputChartControl : FrameworkElement
         typeof(ThroughputChartControl),
         new FrameworkPropertyMetadata(60, FrameworkPropertyMetadataOptions.AffectsRender));
 
+    public static readonly DependencyProperty UseLogScaleProperty = DependencyProperty.Register(
+        nameof(UseLogScale),
+        typeof(bool),
+        typeof(ThroughputChartControl),
+        new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
+
     public static readonly DependencyProperty LabelBrushProperty = DependencyProperty.Register(
         nameof(LabelBrush),
         typeof(Brush),
@@ -35,7 +43,7 @@ public sealed class ThroughputChartControl : FrameworkElement
         nameof(GridLineBrush),
         typeof(Brush),
         typeof(ThroughputChartControl),
-        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender, OnGridLineBrushChanged));
 
     public IReadOnlyList<ThroughputPoint>? Points
     {
@@ -47,6 +55,12 @@ public sealed class ThroughputChartControl : FrameworkElement
     {
         get => (int)GetValue(WindowSecondsProperty);
         set => SetValue(WindowSecondsProperty, value);
+    }
+
+    public bool UseLogScale
+    {
+        get => (bool)GetValue(UseLogScaleProperty);
+        set => SetValue(UseLogScaleProperty, value);
     }
 
     public Brush LabelBrush
@@ -70,18 +84,41 @@ public sealed class ThroughputChartControl : FrameworkElement
     private static readonly Brush WriteAreaBrush = CreateAreaBrush(WriteColor);
     private static readonly Brush ReadDotBrush = CreateFrozenBrush(ReadColor);
     private static readonly Brush WriteDotBrush = CreateFrozenBrush(WriteColor);
+    private static readonly Brush TooltipReadBrush = CreateFrozenBrush(Color.FromRgb(0x66, 0xBC, 0xFF));
+    private static readonly Brush TooltipWriteBrush = CreateFrozenBrush(Color.FromRgb(0xFF, 0xAA, 0x66));
+    private static readonly Pen DefaultGridPen = CreateFrozenPen(Color.FromArgb(0x28, 0x80, 0x80, 0x80), 1.0);
     private static readonly Pen CrosshairPen = CreateDashedPen(Color.FromArgb(0x88, 0x80, 0x80, 0x80));
     private static readonly Brush TooltipBgBrush = CreateFrozenBrush(Color.FromArgb(0xE6, 0x1F, 0x24, 0x2B));
     private static readonly Pen TooltipBorderPen = CreateFrozenPen(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF), 1.0);
     private static readonly Typeface ChartTypeface = new(new FontFamily("Segoe UI, Microsoft YaHei UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
     private static readonly Typeface BoldTypeface = new(new FontFamily("Segoe UI, Microsoft YaHei UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
 
+    private static readonly double[] NiceSteps = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1024];
+
+    private Pen _cachedGridPen = DefaultGridPen;
     private Point? _hoverPosition;
 
     public ThroughputChartControl()
     {
         ClipToBounds = true;
         SnapsToDevicePixels = true;
+    }
+
+    private static void OnGridLineBrushChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is ThroughputChartControl chart)
+        {
+            if (e.NewValue is Brush brush)
+            {
+                var pen = new Pen(brush, 1.0);
+                if (pen.CanFreeze) pen.Freeze();
+                chart._cachedGridPen = pen;
+            }
+            else
+            {
+                chart._cachedGridPen = DefaultGridPen;
+            }
+        }
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -109,7 +146,7 @@ public sealed class ThroughputChartControl : FrameworkElement
             return;
         }
 
-        const double leftPad = 68;
+        const double leftPad = 72;
         const double rightPad = 14;
         const double topPad = 12;
         const double bottomPad = 22;
@@ -120,60 +157,58 @@ public sealed class ThroughputChartControl : FrameworkElement
         double plotHeight = Math.Max(10, height - topPad - bottomPad);
         double plotBottom = plotTop + plotHeight;
 
-        var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         int windowCount = Math.Max(10, WindowSeconds);
+        bool logScale = UseLogScale;
 
         var allPoints = Points;
-        ReadOnlySpan<ThroughputPoint> visible = [];
-        ThroughputPoint[]? sliceArray = null;
-        if (allPoints is { Count: > 0 })
-        {
-            int take = Math.Min(allPoints.Count, windowCount);
-            int start = allPoints.Count - take;
-            sliceArray = new ThroughputPoint[take];
-            for (int i = 0; i < take; i++)
-            {
-                sliceArray[i] = allPoints[start + i];
-            }
-            visible = sliceArray;
-        }
+        int totalCount = allPoints?.Count ?? 0;
+        int take = Math.Min(totalCount, windowCount);
+        int startIndex = totalCount - take;
 
         double maxObserved = 0;
-        for (int i = 0; i < visible.Length; i++)
+        if (allPoints is not null)
         {
-            double peak = Math.Max(visible[i].ReadBytesPerSec, visible[i].WriteBytesPerSec);
-            if (peak > maxObserved)
+            for (int i = 0; i < take; i++)
             {
-                maxObserved = peak;
+                var pt = allPoints[startIndex + i];
+                double peak = Math.Max(pt.ReadBytesPerSec, pt.WriteBytesPerSec);
+                if (peak > maxObserved)
+                {
+                    maxObserved = peak;
+                }
             }
         }
 
         double yMax = ComputeNiceCeiling(maxObserved);
+        double logMax = Math.Log10(yMax + 1.0);
 
         // 水平网格线与纵轴刻度
-        var gridPen = new Pen(GridLineBrush ?? new SolidColorBrush(Color.FromArgb(0x28, 0x80, 0x80, 0x80)), 1.0);
-        gridPen.Freeze();
-
         const int horizontalSteps = 4;
         for (int i = 0; i <= horizontalSteps; i++)
         {
             double ratio = (double)i / horizontalSteps;
             double y = plotBottom - ratio * plotHeight;
-            dc.DrawLine(gridPen, new Point(plotLeft, y), new Point(plotLeft + plotWidth, y));
+            dc.DrawLine(_cachedGridPen, new Point(plotLeft, y), new Point(plotLeft + plotWidth, y));
 
-            string label = ByteRateFormatter.FormatBytesPerSec(yMax * ratio);
+            double tickValue = logScale
+                ? (i == 0 ? 0 : Math.Pow(10.0, ratio * logMax) - 1.0)
+                : yMax * ratio;
+
+            string label = ByteRateFormatter.FormatBytesPerSec(tickValue);
             var ft = new FormattedText(label, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, ChartTypeface, 10.5, LabelBrush, dpi);
             dc.DrawText(ft, new Point(Math.Max(2, plotLeft - ft.Width - 8), y - ft.Height / 2));
         }
 
         // 横轴时间标尺
         string leftAxisText = windowCount >= 60 ? $"-{windowCount / 60} 分钟" : $"-{windowCount} 秒";
-        var leftTimeFt = new FormattedText(leftAxisText, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, ChartTypeface, 10, LabelBrush, dpi);
+        string scaleSuffix = logScale ? "（对数刻度）" : string.Empty;
+        var leftTimeFt = new FormattedText(leftAxisText + scaleSuffix, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, ChartTypeface, 10, LabelBrush, dpi);
         var rightTimeFt = new FormattedText("现在", CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, ChartTypeface, 10, LabelBrush, dpi);
         dc.DrawText(leftTimeFt, new Point(plotLeft, plotBottom + 4));
         dc.DrawText(rightTimeFt, new Point(plotLeft + plotWidth - rightTimeFt.Width, plotBottom + 4));
 
-        if (visible.Length == 0)
+        if (allPoints is null || take == 0)
         {
             var emptyFt = new FormattedText("等待监控数据...", CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, ChartTypeface, 12, LabelBrush, dpi);
             dc.DrawText(emptyFt, new Point(plotLeft + (plotWidth - emptyFt.Width) / 2, plotTop + (plotHeight - emptyFt.Height) / 2));
@@ -182,10 +217,10 @@ public sealed class ThroughputChartControl : FrameworkElement
 
         // 将采样点右对齐到时间窗口右侧（最新点在最右边）
         double xStep = plotWidth / Math.Max(1, windowCount - 1);
-        int offsetSlots = windowCount - visible.Length;
+        int offsetSlots = windowCount - take;
 
-        DrawSeries(dc, visible, offsetSlots, xStep, plotLeft, plotBottom, plotHeight, yMax, isWrite: false, ReadAreaBrush, ReadPen);
-        DrawSeries(dc, visible, offsetSlots, xStep, plotLeft, plotBottom, plotHeight, yMax, isWrite: true, WriteAreaBrush, WritePen);
+        DrawSeries(dc, allPoints, startIndex, take, offsetSlots, xStep, plotLeft, plotBottom, plotHeight, yMax, logScale, logMax, isWrite: false, ReadAreaBrush, ReadPen);
+        DrawSeries(dc, allPoints, startIndex, take, offsetSlots, xStep, plotLeft, plotBottom, plotHeight, yMax, logScale, logMax, isWrite: true, WriteAreaBrush, WritePen);
 
         // 鼠标悬停十字线与精确读数浮层
         if (_hoverPosition is { } hover &&
@@ -193,13 +228,13 @@ public sealed class ThroughputChartControl : FrameworkElement
             hover.Y >= plotTop && hover.Y <= plotBottom)
         {
             int slotIndex = (int)Math.Round((hover.X - plotLeft) / xStep);
-            int pointIndex = slotIndex - offsetSlots;
-            if (pointIndex >= 0 && pointIndex < visible.Length)
+            int pointOffset = slotIndex - offsetSlots;
+            if (pointOffset >= 0 && pointOffset < take)
             {
-                var pt = visible[pointIndex];
+                var pt = allPoints[startIndex + pointOffset];
                 double x = plotLeft + slotIndex * xStep;
-                double yRead = plotBottom - Math.Clamp(pt.ReadBytesPerSec / yMax, 0, 1) * plotHeight;
-                double yWrite = plotBottom - Math.Clamp(pt.WriteBytesPerSec / yMax, 0, 1) * plotHeight;
+                double yRead = MapY(pt.ReadBytesPerSec, plotBottom, plotHeight, yMax, logScale, logMax);
+                double yWrite = MapY(pt.WriteBytesPerSec, plotBottom, plotHeight, yMax, logScale, logMax);
 
                 dc.DrawLine(CrosshairPen, new Point(x, plotTop), new Point(x, plotBottom));
                 dc.DrawEllipse(ReadDotBrush, null, new Point(x, yRead), 3.5, 3.5);
@@ -210,24 +245,42 @@ public sealed class ThroughputChartControl : FrameworkElement
         }
     }
 
+    private static double MapY(double value, double plotBottom, double plotHeight, double yMax, bool logScale, double logMax)
+    {
+        if (value <= 0)
+        {
+            return plotBottom;
+        }
+
+        double ratio = logScale
+            ? Math.Clamp(Math.Log10(value + 1.0) / logMax, 0, 1)
+            : Math.Clamp(value / yMax, 0, 1);
+
+        return plotBottom - ratio * plotHeight;
+    }
+
     private static void DrawSeries(
         DrawingContext dc,
-        ReadOnlySpan<ThroughputPoint> points,
+        IReadOnlyList<ThroughputPoint> allPoints,
+        int startIndex,
+        int count,
         int offsetSlots,
         double xStep,
         double plotLeft,
         double plotBottom,
         double plotHeight,
         double yMax,
+        bool logScale,
+        double logMax,
         bool isWrite,
         Brush areaBrush,
         Pen linePen)
     {
-        if (points.Length == 1)
+        if (count == 1)
         {
             double x = plotLeft + offsetSlots * xStep;
-            double val = isWrite ? points[0].WriteBytesPerSec : points[0].ReadBytesPerSec;
-            double y = plotBottom - Math.Clamp(val / yMax, 0, 1) * plotHeight;
+            double val = isWrite ? allPoints[startIndex].WriteBytesPerSec : allPoints[startIndex].ReadBytesPerSec;
+            double y = MapY(val, plotBottom, plotHeight, yMax, logScale, logMax);
             dc.DrawEllipse(linePen.Brush, null, new Point(x, y), 2.5, 2.5);
             return;
         }
@@ -239,19 +292,20 @@ public sealed class ThroughputChartControl : FrameworkElement
         using (var areaCtx = areaGeo.Open())
         {
             double firstX = plotLeft + offsetSlots * xStep;
-            double firstVal = isWrite ? points[0].WriteBytesPerSec : points[0].ReadBytesPerSec;
-            double firstY = plotBottom - Math.Clamp(firstVal / yMax, 0, 1) * plotHeight;
+            double firstVal = isWrite ? allPoints[startIndex].WriteBytesPerSec : allPoints[startIndex].ReadBytesPerSec;
+            double firstY = MapY(firstVal, plotBottom, plotHeight, yMax, logScale, logMax);
 
             lineCtx.BeginFigure(new Point(firstX, firstY), isFilled: false, isClosed: false);
             areaCtx.BeginFigure(new Point(firstX, plotBottom), isFilled: true, isClosed: true);
             areaCtx.LineTo(new Point(firstX, firstY), isStroked: false, isSmoothJoin: false);
 
             double lastX = firstX;
-            for (int i = 1; i < points.Length; i++)
+            for (int i = 1; i < count; i++)
             {
+                var pt = allPoints[startIndex + i];
                 double x = plotLeft + (offsetSlots + i) * xStep;
-                double val = isWrite ? points[i].WriteBytesPerSec : points[i].ReadBytesPerSec;
-                double y = plotBottom - Math.Clamp(val / yMax, 0, 1) * plotHeight;
+                double val = isWrite ? pt.WriteBytesPerSec : pt.ReadBytesPerSec;
+                double y = MapY(val, plotBottom, plotHeight, yMax, logScale, logMax);
                 var p = new Point(x, y);
                 lineCtx.LineTo(p, isStroked: true, isSmoothJoin: true);
                 areaCtx.LineTo(p, isStroked: false, isSmoothJoin: true);
@@ -282,8 +336,8 @@ public sealed class ThroughputChartControl : FrameworkElement
         string iopsLine = $"IOPS：{ByteRateFormatter.FormatIops(pt.TotalIops)}";
 
         var ftTime = new FormattedText(timeLine, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, BoldTypeface, 11, Brushes.White, dpi);
-        var ftRead = new FormattedText(readLine, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, ChartTypeface, 11, CreateFrozenBrush(Color.FromRgb(0x66, 0xBC, 0xFF)), dpi);
-        var ftWrite = new FormattedText(writeLine, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, ChartTypeface, 11, CreateFrozenBrush(Color.FromRgb(0xFF, 0xAA, 0x66)), dpi);
+        var ftRead = new FormattedText(readLine, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, ChartTypeface, 11, TooltipReadBrush, dpi);
+        var ftWrite = new FormattedText(writeLine, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, ChartTypeface, 11, TooltipWriteBrush, dpi);
         var ftIops = new FormattedText(iopsLine, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, ChartTypeface, 10.5, Brushes.LightGray, dpi);
 
         double boxWidth = Math.Max(Math.Max(ftTime.Width, ftRead.Width), Math.Max(ftWrite.Width, ftIops.Width)) + 18;
@@ -309,9 +363,6 @@ public sealed class ThroughputChartControl : FrameworkElement
         dc.DrawText(ftIops, new Point(boxX + 9, textY));
     }
 
-    /// <summary>
-    /// 按 1 / 2 / 5 阶梯计算自然美观的纵轴上限（最低 64 KB/s，避免空闲噪点放大过度）。
-    /// </summary>
     private static double ComputeNiceCeiling(double maxObserved)
     {
         const double minCeiling = 64 * 1024; // 64 KB/s
@@ -325,8 +376,7 @@ public sealed class ThroughputChartControl : FrameworkElement
         double unit = Math.Pow(1024.0, exponent);
         double normalized = target / unit;
 
-        double[] steps = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1024];
-        foreach (double step in steps)
+        foreach (double step in NiceSteps)
         {
             if (normalized <= step)
             {

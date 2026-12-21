@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using DiskWatcher.Core.Diagnostics;
 using DiskWatcher.Core.Interfaces;
 using DiskWatcher.Core.Models;
 using DiskWatcher.Windows.Native;
@@ -8,15 +9,27 @@ using Microsoft.Win32.SafeHandles;
 namespace DiskWatcher.Windows.Disks;
 
 /// <summary>
-/// 通过纯 Win32 Storage/Volume IOCTL 枚举本机物理硬盘与逻辑盘符拓扑（无需 WMI，毫秒级响应）。
+/// 通过纯 Win32 Storage/Volume IOCTL + FindFirstVolumeW 枚举本机全部物理硬盘与逻辑卷（含盘符、NTFS 目录挂载点与无盘符分区）。
+/// 默认优先使用 access=0 打开设备句柄查询属性，尽量避免惊醒处于休眠状态的机械硬盘。
 /// </summary>
 public sealed class WindowsDiskTopologyProvider : IDiskTopologyProvider
 {
     private const int DefaultPhysicalDriveProbeCount = 32;
+    private readonly IDiagnosticsSink? _diagnostics;
+
+    public WindowsDiskTopologyProvider(IDiagnosticsSink? diagnostics = null)
+    {
+        _diagnostics = diagnostics;
+    }
 
     public IReadOnlyList<DiskInfo> GetDisks()
     {
-        var volumes = EnumerateMountedVolumes();
+        var volumes = EnumerateAllVolumes();
+        if (volumes.Count == 0)
+        {
+            volumes = EnumerateLogicalDriveVolumesFallback();
+        }
+
         var volumesByDisk = new Dictionary<int, List<VolumeInfo>>();
         var discoveredDiskNumbers = new SortedSet<int>();
 
@@ -32,15 +45,15 @@ public sealed class WindowsDiskTopologyProvider : IDiskTopologyProvider
                 }
 
                 if (!list.Any(existing =>
-                        string.Equals(existing.DriveLetter, vol.DriveLetter, StringComparison.OrdinalIgnoreCase) &&
-                        string.Equals(existing.NtDevicePath, vol.NtDevicePath, StringComparison.OrdinalIgnoreCase)))
+                        string.Equals(existing.NtDevicePath, vol.NtDevicePath, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(existing.PrimaryMountPrefix, vol.PrimaryMountPrefix, StringComparison.OrdinalIgnoreCase)))
                 {
                     list.Add(vol);
                 }
             }
         }
 
-        // 同时探测 PhysicalDrive0..31，确保无盘符/原始分区的物理硬盘也能被发现并监控
+        // 同时探测 PhysicalDrive0..31，确保无卷/原始分区的物理硬盘也能被发现并监控
         for (int diskNum = 0; diskNum < DefaultPhysicalDriveProbeCount; diskNum++)
         {
             discoveredDiskNumbers.Add(diskNum);
@@ -58,7 +71,9 @@ public sealed class WindowsDiskTopologyProvider : IDiskTopologyProvider
             }
 
             var orderedVolumes = (diskVolumes ?? [])
-                .OrderBy(v => v.DriveLetter, StringComparer.OrdinalIgnoreCase)
+                .OrderBy(v => string.IsNullOrEmpty(v.PrimaryMountPrefix) ? 1 : 0)
+                .ThenBy(v => v.PrimaryMountPrefix, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(v => v.NtDevicePath, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
             disks.Add(new DiskInfo
@@ -72,10 +87,85 @@ public sealed class WindowsDiskTopologyProvider : IDiskTopologyProvider
             });
         }
 
+        _diagnostics?.Log(DiagnosticSeverity.Info, "Topology", $"拓扑枚举完成：{disks.Count} 块物理硬盘，{volumes.Count} 个卷。");
         return disks;
     }
 
-    private static List<VolumeInfo> EnumerateMountedVolumes()
+    private List<VolumeInfo> EnumerateAllVolumes()
+    {
+        var results = new List<VolumeInfo>();
+        var volNameBuf = new char[260];
+
+        using var findHandle = Kernel32Native.FindFirstVolumeW(volNameBuf, (uint)volNameBuf.Length);
+        if (findHandle.IsInvalid)
+        {
+            int err = Marshal.GetLastWin32Error();
+            _diagnostics?.Log(DiagnosticSeverity.Warning, "Topology", $"FindFirstVolumeW 失败 (Win32={err})，回退到盘符枚举。");
+            return results;
+        }
+
+        do
+        {
+            string volumeGuidPath = ReadNullTerminated(volNameBuf);
+            if (string.IsNullOrWhiteSpace(volumeGuidPath))
+            {
+                continue;
+            }
+
+            uint driveType = Kernel32Native.GetDriveTypeW(volumeGuidPath);
+            if (driveType is not (Kernel32Native.DRIVE_FIXED or Kernel32Native.DRIVE_REMOVABLE or Kernel32Native.DRIVE_RAMDISK))
+            {
+                continue;
+            }
+
+            // 去除前缀 \\?\ 和尾随 \ 后传给 QueryDosDeviceW 获取 \Device\HarddiskVolumeX
+            string dosDeviceKey = volumeGuidPath;
+            if (dosDeviceKey.StartsWith(@"\\?\", StringComparison.Ordinal))
+            {
+                dosDeviceKey = dosDeviceKey[4..];
+            }
+            dosDeviceKey = dosDeviceKey.TrimEnd('\\');
+
+            string ntDevicePath = QueryNtDevicePath(dosDeviceKey);
+            var mountPaths = QueryVolumeMountPaths(volumeGuidPath);
+            string driveLetter = mountPaths
+                .FirstOrDefault(p => p.Length is 2 or 3 && p[1] == ':')
+                ?.TrimEnd('\\') ?? string.Empty;
+
+            // 查询区段使用无尾斜杠的卷 GUID 路径（\\?\Volume{...}）
+            string volumeDevicePath = volumeGuidPath.TrimEnd('\\');
+            var extents = QueryVolumeExtents(volumeDevicePath);
+
+            // 若既无盘符/挂载点，也无物理区段，则跳过（如空可移动槽位）
+            if (extents.Count == 0 && mountPaths.Length == 0)
+            {
+                continue;
+            }
+
+            // 对未分配挂载点的卷不强行调 GetDiskFreeSpaceExW，避免触碰休眠/BitLocker 锁定卷
+            var (label, fileSystem) = QueryVolumeLabels(volumeGuidPath);
+            var (totalBytes, freeBytes) = mountPaths.Length > 0
+                ? QuerySpace(mountPaths[0])
+                : (extents.Sum(e => e.ExtentLength), 0L);
+
+            results.Add(new VolumeInfo
+            {
+                DriveLetter = driveLetter,
+                MountPaths = mountPaths,
+                VolumeLabel = label,
+                FileSystem = fileSystem,
+                NtDevicePath = ntDevicePath,
+                TotalSizeBytes = totalBytes,
+                FreeSpaceBytes = freeBytes,
+                Extents = extents
+            });
+        }
+        while (Kernel32Native.FindNextVolumeW(findHandle, volNameBuf, (uint)volNameBuf.Length));
+
+        return results;
+    }
+
+    private List<VolumeInfo> EnumerateLogicalDriveVolumesFallback()
     {
         var results = new List<VolumeInfo>();
         var buffer = new char[512];
@@ -100,7 +190,7 @@ public sealed class WindowsDiskTopologyProvider : IDiskTopologyProvider
             string ntDevicePath = QueryNtDevicePath(driveLetter);
             var (label, fileSystem) = QueryVolumeLabels(root);
             var (totalBytes, freeBytes) = QuerySpace(root);
-            var extents = QueryVolumeExtents(driveLetter);
+            var extents = QueryVolumeExtents($@"\\.\{driveLetter}");
 
             if (extents.Count == 0 && string.IsNullOrWhiteSpace(ntDevicePath))
             {
@@ -110,6 +200,7 @@ public sealed class WindowsDiskTopologyProvider : IDiskTopologyProvider
             results.Add(new VolumeInfo
             {
                 DriveLetter = driveLetter,
+                MountPaths = [root],
                 VolumeLabel = label,
                 FileSystem = fileSystem,
                 NtDevicePath = ntDevicePath,
@@ -122,10 +213,37 @@ public sealed class WindowsDiskTopologyProvider : IDiskTopologyProvider
         return results;
     }
 
-    private static string QueryNtDevicePath(string driveLetter)
+    private static string[] QueryVolumeMountPaths(string volumeGuidPath)
+    {
+        uint capacity = 512;
+        var buffer = new char[capacity];
+        if (!Kernel32Native.GetVolumePathNamesForVolumeNameW(volumeGuidPath, buffer, capacity, out uint needed))
+        {
+            if (Marshal.GetLastWin32Error() != Kernel32Native.ERROR_MORE_DATA || needed == 0 || needed > 65536)
+            {
+                return [];
+            }
+
+            buffer = new char[needed];
+            if (!Kernel32Native.GetVolumePathNamesForVolumeNameW(volumeGuidPath, buffer, needed, out needed))
+            {
+                return [];
+            }
+        }
+
+        if (needed <= 1)
+        {
+            return [];
+        }
+
+        return new string(buffer, 0, (int)Math.Min(needed, (uint)buffer.Length))
+            .Split('\0', StringSplitOptions.RemoveEmptyEntries);
+    }
+
+    private static string QueryNtDevicePath(string dosDeviceName)
     {
         var target = new char[512];
-        uint chars = Kernel32Native.QueryDosDeviceW(driveLetter, target, (uint)target.Length);
+        uint chars = Kernel32Native.QueryDosDeviceW(dosDeviceName, target, (uint)target.Length);
         if (chars == 0)
         {
             return string.Empty;
@@ -165,68 +283,94 @@ public sealed class WindowsDiskTopologyProvider : IDiskTopologyProvider
         return ((long)Math.Min(total, long.MaxValue), (long)Math.Min(free, long.MaxValue));
     }
 
-    private static IReadOnlyList<DiskExtent> QueryVolumeExtents(string driveLetter)
+    private IReadOnlyList<DiskExtent> QueryVolumeExtents(string volumeDevicePath)
     {
-        using var handle = OpenDeviceHandle($@"\\.\{driveLetter}", Kernel32Native.GENERIC_READ);
+        // 优先 access=0 打开卷句柄查询区段，避免触发不必要磁盘访问
+        using var handle = OpenDeviceHandle(volumeDevicePath, preferredAccess: 0, fallbackAccess: Kernel32Native.GENERIC_READ);
         if (handle is null || handle.IsInvalid)
         {
             return [];
         }
 
-        // 支持最多 64 个跨区/动态卷区段（HEADER 8B + 64 * 24B = 1544B）
-        const int maxExtents = 64;
         const int extentsOffset = 8;
         int extentSize = Marshal.SizeOf<Kernel32Native.DISK_EXTENT>();
-        int bufferSize = extentsOffset + maxExtents * extentSize;
+        int capacity = 16;
 
-        IntPtr outBuffer = Marshal.AllocHGlobal(bufferSize);
-        try
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            bool ok = Kernel32Native.DeviceIoControl(
-                handle,
-                Kernel32Native.IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
-                IntPtr.Zero,
-                0,
-                outBuffer,
-                (uint)bufferSize,
-                out uint bytesReturned,
-                IntPtr.Zero);
-
-            if (!ok || bytesReturned < extentsOffset)
+            int bufferSize = extentsOffset + capacity * extentSize;
+            IntPtr outBuffer = Marshal.AllocHGlobal(bufferSize);
+            try
             {
-                return [];
+                bool ok = Kernel32Native.DeviceIoControl(
+                    handle,
+                    Kernel32Native.IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+                    IntPtr.Zero,
+                    0,
+                    outBuffer,
+                    (uint)bufferSize,
+                    out uint bytesReturned,
+                    IntPtr.Zero);
+
+                int err = ok ? 0 : Marshal.GetLastWin32Error();
+                if (!ok && err == Kernel32Native.ERROR_MORE_DATA && bytesReturned >= 4)
+                {
+                    uint neededExtents = unchecked((uint)Marshal.ReadInt32(outBuffer, 0));
+                    capacity = (int)Math.Clamp(neededExtents, 32, 1024);
+                    continue;
+                }
+
+                if (!ok || bytesReturned < extentsOffset)
+                {
+                    return [];
+                }
+
+                uint count = unchecked((uint)Marshal.ReadInt32(outBuffer, 0));
+                var extents = new List<DiskExtent>((int)Math.Min(count, (uint)capacity));
+
+                for (int i = 0; i < count && extentsOffset + (i + 1) * extentSize <= bytesReturned; i++)
+                {
+                    var raw = Marshal.PtrToStructure<Kernel32Native.DISK_EXTENT>(
+                        IntPtr.Add(outBuffer, extentsOffset + i * extentSize));
+                    extents.Add(new DiskExtent((int)raw.DiskNumber, raw.StartingOffset, raw.ExtentLength));
+                }
+
+                return extents;
             }
-
-            uint count = unchecked((uint)Marshal.ReadInt32(outBuffer, 0));
-            var extents = new List<DiskExtent>((int)Math.Min(count, (uint)maxExtents));
-
-            for (int i = 0; i < count && extentsOffset + (i + 1) * extentSize <= bytesReturned; i++)
+            finally
             {
-                var raw = Marshal.PtrToStructure<Kernel32Native.DISK_EXTENT>(
-                    IntPtr.Add(outBuffer, extentsOffset + i * extentSize));
-                extents.Add(new DiskExtent((int)raw.DiskNumber, raw.StartingOffset, raw.ExtentLength));
+                Marshal.FreeHGlobal(outBuffer);
             }
+        }
 
-            return extents;
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(outBuffer);
-        }
+        return [];
     }
 
     private sealed record PhysicalDiskProbe(string Model, string SerialNumber, string BusType, long SizeBytes);
 
-    private static PhysicalDiskProbe? ProbePhysicalDisk(int diskNumber)
+    private PhysicalDiskProbe? ProbePhysicalDisk(int diskNumber)
     {
-        using var handle = OpenDeviceHandle($@"\\.\PhysicalDrive{diskNumber}", Kernel32Native.GENERIC_READ);
-        if (handle is null || handle.IsInvalid)
+        string devicePath = $@"\\.\PhysicalDrive{diskNumber}";
+
+        // 优先以 access=0 打开查询设备描述符（不惊醒休眠机械硬盘）
+        using var metaHandle = OpenDeviceHandle(devicePath, preferredAccess: 0, fallbackAccess: Kernel32Native.GENERIC_READ);
+        if (metaHandle is null || metaHandle.IsInvalid)
         {
             return null;
         }
 
-        var (model, serial, busType) = QueryStorageDeviceDescriptor(handle);
-        long sizeBytes = QueryDiskLength(handle);
+        var (model, serial, busType) = QueryStorageDeviceDescriptor(metaHandle);
+        long sizeBytes = QueryDiskLength(metaHandle);
+
+        // 仅在 access=0 拿不到容量时，才以 GENERIC_READ 回退查询一次长度
+        if (sizeBytes <= 0)
+        {
+            using var readHandle = OpenDeviceHandle(devicePath, preferredAccess: Kernel32Native.GENERIC_READ, fallbackAccess: 0);
+            if (readHandle is not null && !readHandle.IsInvalid)
+            {
+                sizeBytes = QueryDiskLength(readHandle);
+            }
+        }
 
         return new PhysicalDiskProbe(model, serial, busType, sizeBytes);
     }
@@ -267,9 +411,9 @@ public sealed class WindowsDiskTopologyProvider : IDiskTopologyProvider
             var rawBytes = new byte[bytesReturned];
             Marshal.Copy(outBuf, rawBytes, 0, (int)bytesReturned);
 
-            string vendor = ReadAsciiZ(rawBytes, header.VendorIdOffset);
-            string product = ReadAsciiZ(rawBytes, header.ProductIdOffset);
-            string serial = ReadAsciiZ(rawBytes, header.SerialNumberOffset);
+            string vendor = SanitizeDeviceString(ReadAsciiZ(rawBytes, header.VendorIdOffset));
+            string product = SanitizeDeviceString(ReadAsciiZ(rawBytes, header.ProductIdOffset));
+            string serial = SanitizeDeviceString(ReadAsciiZ(rawBytes, header.SerialNumberOffset));
 
             string model = string.IsNullOrWhiteSpace(vendor)
                 ? product
@@ -309,7 +453,7 @@ public sealed class WindowsDiskTopologyProvider : IDiskTopologyProvider
         }
     }
 
-    private static SafeFileHandle? OpenDeviceHandle(string devicePath, uint preferredAccess)
+    private static SafeFileHandle? OpenDeviceHandle(string devicePath, uint preferredAccess, uint fallbackAccess)
     {
         const uint share = Kernel32Native.FILE_SHARE_READ | Kernel32Native.FILE_SHARE_WRITE | Kernel32Native.FILE_SHARE_DELETE;
         var handle = Kernel32Native.CreateFileW(
@@ -328,12 +472,11 @@ public sealed class WindowsDiskTopologyProvider : IDiskTopologyProvider
 
         handle.Dispose();
 
-        // 无读权限时回退以 0（仅查询元数据）尝试打开
-        if (preferredAccess != 0)
+        if (fallbackAccess != preferredAccess)
         {
             var fallback = Kernel32Native.CreateFileW(
                 devicePath,
-                0,
+                fallbackAccess,
                 share,
                 IntPtr.Zero,
                 Kernel32Native.OPEN_EXISTING,
@@ -371,8 +514,42 @@ public sealed class WindowsDiskTopologyProvider : IDiskTopologyProvider
         }
 
         return end > start
-            ? Encoding.ASCII.GetString(data, start, end - start).Trim()
+            ? Encoding.ASCII.GetString(data, start, end - start)
             : string.Empty;
+    }
+
+    private static string SanitizeDeviceString(string input)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return string.Empty;
+        }
+
+        var sb = new StringBuilder(input.Length);
+        bool prevSpace = false;
+        foreach (char c in input.Trim())
+        {
+            if (char.IsControl(c))
+            {
+                continue;
+            }
+
+            if (char.IsWhiteSpace(c))
+            {
+                if (!prevSpace)
+                {
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+            }
+            else
+            {
+                sb.Append(c);
+                prevSpace = false;
+            }
+        }
+
+        return sb.ToString().Trim();
     }
 
     private static string MapBusType(uint busType) => busType switch

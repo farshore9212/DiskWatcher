@@ -8,7 +8,7 @@ public enum MonitorTargetKind
 }
 
 /// <summary>
-/// 当前选中的监控目标（全部硬盘、某块物理硬盘、或某个逻辑卷/盘符）。
+/// 当前选中的监控目标（全部硬盘、某块物理硬盘、或某个逻辑卷/盘符/挂载点）。
 /// </summary>
 public sealed record MonitorTarget
 {
@@ -17,6 +17,31 @@ public sealed record MonitorTarget
     public string? DriveLetter { get; init; }
     public string? NtDevicePath { get; init; }
     public required string DisplayName { get; init; }
+
+    /// <summary>
+    /// 判断两个监控目标是否指向同一块硬盘或同一个卷（用于刷新磁盘列表时避免误清统计）。
+    /// </summary>
+    public bool IsSameTargetAs(MonitorTarget? other)
+    {
+        if (other is null || Kind != other.Kind)
+        {
+            return false;
+        }
+
+        return Kind switch
+        {
+            MonitorTargetKind.AllDisks => true,
+            MonitorTargetKind.PhysicalDisk => DiskNumber == other.DiskNumber,
+            MonitorTargetKind.Volume =>
+                (!string.IsNullOrWhiteSpace(NtDevicePath) &&
+                 !string.IsNullOrWhiteSpace(other.NtDevicePath) &&
+                 string.Equals(NtDevicePath.TrimEnd('\\'), other.NtDevicePath.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(DriveLetter) &&
+                 !string.IsNullOrWhiteSpace(other.DriveLetter) &&
+                 string.Equals(DriveLetter.TrimEnd('\\'), other.DriveLetter.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)),
+            _ => false
+        };
+    }
 
     public static MonitorTarget All() => new()
     {
@@ -35,7 +60,7 @@ public sealed record MonitorTarget
     {
         Kind = MonitorTargetKind.Volume,
         DiskNumber = volume.Extents.Count > 0 ? volume.Extents[0].DiskNumber : null,
-        DriveLetter = volume.DriveLetter,
+        DriveLetter = volume.PrimaryMountPrefix,
         NtDevicePath = volume.NtDevicePath,
         DisplayName = volume.DisplayTitle
     };
@@ -69,4 +94,6 @@ public readonly record struct DiskIoEvent(
     int ProcessId,
     int ThreadId,
     string RawFilePath,
-    double ElapsedTimeMs);
+    double ElapsedTimeMs,
+    ulong FileKey = 0,
+    int HintOwnerProcessId = -1);

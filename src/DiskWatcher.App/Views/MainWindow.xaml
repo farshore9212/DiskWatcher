@@ -4,9 +4,11 @@
         xmlns:controls="clr-namespace:DiskWatcher.App.Controls"
         xmlns:vm="clr-namespace:DiskWatcher.App.ViewModels"
         Title="DiskWatcher — Windows 硬盘实时读写监控"
-        Width="1380"
-        Height="860"
-        MinWidth="1040"
+        Icon="pack://application:,,,/Assets/DiskWatcher.ico"
+        Topmost="{Binding IsTopmost, Mode=OneWay}"
+        Width="1400"
+        Height="870"
+        MinWidth="1060"
         MinHeight="680"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource ApplicationBackgroundBrush}">
@@ -19,12 +21,12 @@
 
         <Grid Grid.Row="0">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="280" MinWidth="230" MaxWidth="380" />
+                <ColumnDefinition Width="284" MinWidth="230" MaxWidth="380" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!-- 左侧：物理硬盘与盘符卷导航栏 -->
+            <!-- 左侧：物理硬盘与逻辑卷导航栏 -->
             <Border Grid.Column="0"
                     Background="{DynamicResource ControlFillColorSecondaryBrush}"
                     BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
@@ -34,7 +36,7 @@
                     <DockPanel DockPanel.Dock="Top" Margin="2,2,2,12">
                         <StackPanel DockPanel.Dock="Left">
                             <TextBlock Text="DiskWatcher" FontSize="18" FontWeight="Bold" />
-                            <TextBlock Text="选择监控的物理硬盘或盘符"
+                            <TextBlock Text="选择物理硬盘、盘符或挂载卷"
                                        FontSize="11.5"
                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                                        Margin="0,2,0,0" />
@@ -44,7 +46,7 @@
                                 Style="{StaticResource CompactButtonStyle}"
                                 Command="{Binding RefreshDisksCommand}"
                                 VerticalAlignment="Center"
-                                ToolTip="重新扫描本机物理硬盘与热插拔移动盘" />
+                                ToolTip="异步扫描物理硬盘与卷（支持热插拔自动检测，不惊醒休眠盘且不清空当前统计）" />
                     </DockPanel>
 
                     <Border DockPanel.Dock="Bottom"
@@ -53,7 +55,7 @@
                             Margin="0,10,0,0">
                         <StackPanel>
                             <TextBlock Text="底层追踪机制" FontSize="11.5" FontWeight="SemiBold" />
-                            <TextBlock Text="基于 Windows ETW 非独占内核会话，结合物理扇区区段与线程 ServiceTag，精准识别应用与 svchost 服务。"
+                            <TextBlock Text="基于 Windows ETW 非独占内核会话与异步管线，结合物理扇区区段、线程 ServiceTag 与文件归属线索，精准识别应用、svchost 服务及 System 缓存刷写来源。"
                                        FontSize="11"
                                        TextWrapping="Wrap"
                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"
@@ -61,8 +63,8 @@
                         </StackPanel>
                     </Border>
 
-                    <ListBox ItemsSource="{Binding NavigationTargets}"
-                             SelectedItem="{Binding SelectedNavItem, Mode=TwoWay}"
+                    <ListBox ItemsSource="{Binding Sidebar.Targets}"
+                             SelectedItem="{Binding Sidebar.SelectedItem, Mode=TwoWay}"
                              BorderThickness="0"
                              Background="Transparent"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled">
@@ -154,7 +156,7 @@
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
-                <!-- 错误/权限提示横幅 -->
+                <!-- 错误/会话异常提示横幅 -->
                 <Border Grid.Row="0"
                         Visibility="{Binding ErrorBannerMessage, Converter={StaticResource NullToVisibilityConverter}}"
                         Background="#22C42B1C"
@@ -165,7 +167,7 @@
                         Margin="0,0,0,10">
                     <DockPanel>
                         <Button DockPanel.Dock="Right"
-                                Content="重试启动"
+                                Content="重新启动"
                                 Style="{StaticResource CompactButtonStyle}"
                                 Command="{Binding ToggleMonitoringCommand}"
                                 Margin="10,0,0,0" />
@@ -182,7 +184,7 @@
                     <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
                         <Button Command="{Binding ToggleMonitoringCommand}"
                                 Style="{StaticResource CompactButtonStyle}"
-                                Margin="0,0,8,0">
+                                Margin="0,0,6,0">
                             <Button.Content>
                                 <TextBlock>
                                     <TextBlock.Style>
@@ -202,18 +204,33 @@
                         <Button Content="清空统计"
                                 Style="{StaticResource CompactButtonStyle}"
                                 Command="{Binding ClearStatisticsCommand}"
-                                Margin="0,0,8,0" />
+                                Margin="0,0,6,0" />
 
-                        <CheckBox Content="包含文件缓存 I/O"
-                                  IsChecked="{Binding IsLogicalFileMode, Mode=TwoWay}"
+                        <ComboBox SelectedIndex="{Binding SelectedIoSource, Mode=TwoWay, Converter={StaticResource EnumToIntConverter}}"
+                                  Width="168"
                                   VerticalAlignment="Center"
-                                  Margin="2,0,10,0"
-                                  ToolTip="默认监控真实硬件物理磁盘 I/O；勾选后切换为逻辑文件 I/O（可看到命中系统内存缓存的文件读写）" />
+                                  Margin="0,0,8,0"
+                                  ToolTip="切换监控模式：物理磁盘 I/O（低开销，真实落盘）或逻辑文件 I/O（含系统文件内存缓存）">
+                            <ComboBoxItem Content="物理磁盘 I/O（默认）" />
+                            <ComboBoxItem Content="逻辑文件 I/O（含缓存）" />
+                        </ComboBox>
 
-                        <Button Content="导出进程 CSV"
+                        <CheckBox Content="忽略自身"
+                                  IsChecked="{Binding IgnoreSelfIo, Mode=TwoWay}"
+                                  VerticalAlignment="Center"
+                                  Margin="0,0,8,0"
+                                  ToolTip="过滤掉 DiskWatcher 自身产生的磁盘读写" />
+
+                        <CheckBox Content="置顶"
+                                  IsChecked="{Binding IsTopmost, Mode=TwoWay}"
+                                  VerticalAlignment="Center"
+                                  Margin="0,0,8,0"
+                                  ToolTip="保持窗口始终在最前端，方便操作其他应用时实时观察" />
+
+                        <Button Content="导出 CSV"
                                 Style="{StaticResource CompactButtonStyle}"
                                 Command="{Binding ExportProcessCsvCommand}"
-                                Margin="0,0,8,0" />
+                                Margin="0,0,6,0" />
 
                         <Button Content="{Binding ThemeLabel}"
                                 Style="{StaticResource CompactButtonStyle}"
@@ -234,7 +251,7 @@
                             </Ellipse.Style>
                         </Ellipse>
                         <TextBlock Text="{Binding CurrentTargetTitle}"
-                                   FontSize="20"
+                                   FontSize="19"
                                    FontWeight="SemiBold"
                                    TextTrimming="CharacterEllipsis"
                                    VerticalAlignment="Center" />
@@ -245,7 +262,7 @@
                 <UniformGrid Grid.Row="2" Columns="4" Margin="0,0,0,12">
                     <Border Style="{StaticResource FluentCardStyle}" Margin="0,0,8,0">
                         <StackPanel>
-                            <TextBlock Text="实时读取速率" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Text="实时读取速率（2秒平滑）" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                             <TextBlock Text="{Binding TotalReadBytesPerSec, Converter={StaticResource BytesPerSecConverter}}"
                                        FontSize="22"
                                        FontWeight="Bold"
@@ -261,7 +278,7 @@
 
                     <Border Style="{StaticResource FluentCardStyle}" Margin="4,0">
                         <StackPanel>
-                            <TextBlock Text="实时写入速率" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Text="实时写入速率（2秒平滑）" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                             <TextBlock Text="{Binding TotalWriteBytesPerSec, Converter={StaticResource BytesPerSecConverter}}"
                                        FontSize="22"
                                        FontWeight="Bold"
@@ -319,38 +336,19 @@
                             </StackPanel>
 
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Button Content="60 秒"
-                                        Command="{Binding SetChartWindowCommand}"
-                                        CommandParameter="60"
-                                        Padding="8,2"
-                                        Margin="0,0,4,0">
-                                    <Button.Style>
-                                        <Style TargetType="Button" BasedOn="{StaticResource CompactButtonStyle}">
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding ChartWindowSeconds, Converter={StaticResource ValueEqualsConverter}, ConverterParameter=60}" Value="True">
-                                                    <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
-                                                    <Setter Property="Foreground" Value="White" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Button.Style>
-                                </Button>
-                                <Button Content="5 分钟"
-                                        Command="{Binding SetChartWindowCommand}"
-                                        CommandParameter="300"
-                                        Padding="8,2"
-                                        Margin="0,0,8,0">
-                                    <Button.Style>
-                                        <Style TargetType="Button" BasedOn="{StaticResource CompactButtonStyle}">
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding ChartWindowSeconds, Converter={StaticResource ValueEqualsConverter}, ConverterParameter=300}" Value="True">
-                                                    <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
-                                                    <Setter Property="Foreground" Value="White" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Button.Style>
-                                </Button>
+                                <RadioButton Content="60 秒"
+                                             GroupName="ChartWindowGroup"
+                                             Style="{StaticResource FilterPillRadioStyle}"
+                                             IsChecked="{Binding ChartWindowSeconds, Mode=TwoWay, Converter={StaticResource ValueEqualsConverter}, ConverterParameter=60}" />
+                                <RadioButton Content="5 分钟"
+                                             GroupName="ChartWindowGroup"
+                                             Style="{StaticResource FilterPillRadioStyle}"
+                                             IsChecked="{Binding ChartWindowSeconds, Mode=TwoWay, Converter={StaticResource ValueEqualsConverter}, ConverterParameter=300}" />
+                                <CheckBox Content="对数刻度"
+                                          IsChecked="{Binding UseLogScale, Mode=TwoWay}"
+                                          VerticalAlignment="Center"
+                                          Margin="6,0,8,0"
+                                          ToolTip="启用对数纵轴，避免偶发单秒突发大峰值压扁其余时段的读写波形" />
                                 <CheckBox Content="显示图表"
                                           IsChecked="{Binding IsChartExpanded, Mode=TwoWay}"
                                           VerticalAlignment="Center" />
@@ -361,73 +359,43 @@
                                                          Visibility="{Binding IsChartExpanded, Converter={StaticResource BoolToVisibilityConverter}}"
                                                          Points="{Binding ChartPoints}"
                                                          WindowSeconds="{Binding ChartWindowSeconds}"
+                                                         UseLogScale="{Binding UseLogScale}"
                                                          LabelBrush="{DynamicResource TextFillColorSecondaryBrush}"
                                                          GridLineBrush="{DynamicResource CardStrokeColorDefaultBrush}" />
                     </StackPanel>
                 </Border>
 
-                <!-- 筛选工具条 -->
+                <!-- 筛选工具条（统一 RadioButton 胶囊样式） -->
                 <DockPanel Grid.Row="4" Margin="0,0,0,8">
                     <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Content="全部" Command="{Binding SetCategoryFilterCommand}" CommandParameter="All" Margin="0,0,4,0">
-                            <Button.Style>
-                                <Style TargetType="Button" BasedOn="{StaticResource CompactButtonStyle}">
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding CategoryFilter, Converter={StaticResource ValueEqualsConverter}, ConverterParameter=All}" Value="True">
-                                            <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
-                                            <Setter Property="Foreground" Value="White" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Button.Style>
-                        </Button>
-                        <Button Content="应用" Command="{Binding SetCategoryFilterCommand}" CommandParameter="Application" Margin="0,0,4,0">
-                            <Button.Style>
-                                <Style TargetType="Button" BasedOn="{StaticResource CompactButtonStyle}">
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding CategoryFilter, Converter={StaticResource ValueEqualsConverter}, ConverterParameter=Application}" Value="True">
-                                            <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
-                                            <Setter Property="Foreground" Value="White" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Button.Style>
-                        </Button>
-                        <Button Content="Windows 服务" Command="{Binding SetCategoryFilterCommand}" CommandParameter="WindowsService" Margin="0,0,4,0">
-                            <Button.Style>
-                                <Style TargetType="Button" BasedOn="{StaticResource CompactButtonStyle}">
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding CategoryFilter, Converter={StaticResource ValueEqualsConverter}, ConverterParameter=WindowsService}" Value="True">
-                                            <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
-                                            <Setter Property="Foreground" Value="White" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Button.Style>
-                        </Button>
-                        <Button Content="系统内核" Command="{Binding SetCategoryFilterCommand}" CommandParameter="SystemKernel" Margin="0,0,12,0">
-                            <Button.Style>
-                                <Style TargetType="Button" BasedOn="{StaticResource CompactButtonStyle}">
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding CategoryFilter, Converter={StaticResource ValueEqualsConverter}, ConverterParameter=SystemKernel}" Value="True">
-                                            <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
-                                            <Setter Property="Foreground" Value="White" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Button.Style>
-                        </Button>
+                        <RadioButton Content="全部"
+                                     GroupName="CategoryFilterGroup"
+                                     Style="{StaticResource FilterPillRadioStyle}"
+                                     IsChecked="{Binding Processes.CategoryFilter, Mode=TwoWay, Converter={StaticResource ValueEqualsConverter}, ConverterParameter=All}" />
+                        <RadioButton Content="应用"
+                                     GroupName="CategoryFilterGroup"
+                                     Style="{StaticResource FilterPillRadioStyle}"
+                                     IsChecked="{Binding Processes.CategoryFilter, Mode=TwoWay, Converter={StaticResource ValueEqualsConverter}, ConverterParameter=Application}" />
+                        <RadioButton Content="Windows 服务"
+                                     GroupName="CategoryFilterGroup"
+                                     Style="{StaticResource FilterPillRadioStyle}"
+                                     IsChecked="{Binding Processes.CategoryFilter, Mode=TwoWay, Converter={StaticResource ValueEqualsConverter}, ConverterParameter=WindowsService}" />
+                        <RadioButton Content="系统内核"
+                                     GroupName="CategoryFilterGroup"
+                                     Style="{StaticResource FilterPillRadioStyle}"
+                                     Margin="0,0,12,0"
+                                     IsChecked="{Binding Processes.CategoryFilter, Mode=TwoWay, Converter={StaticResource ValueEqualsConverter}, ConverterParameter=SystemKernel}" />
 
                         <CheckBox Content="仅显示此刻活跃"
-                                  IsChecked="{Binding ShowOnlyActiveInWindow, Mode=TwoWay}"
+                                  IsChecked="{Binding Processes.ShowOnlyActiveInWindow, Mode=TwoWay}"
                                   VerticalAlignment="Center" />
                     </StackPanel>
 
-                    <Grid DockPanel.Dock="Right" Width="300" HorizontalAlignment="Right">
+                    <Grid DockPanel.Dock="Right" Width="310" HorizontalAlignment="Right">
                         <TextBox x:Name="SearchBox"
-                                 Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                                 Text="{Binding Processes.SearchText, UpdateSourceTrigger=PropertyChanged}"
                                  Padding="8,5"
-                                 ToolTip="按应用名、服务名、PID、命令行或文件路径实时过滤" />
+                                 ToolTip="按应用名、服务名、PID、命令行、文件路径或 System 关联进程实时过滤" />
                         <TextBlock Text="搜索应用、服务名、PID 或文件路径..."
                                    IsHitTestVisible="False"
                                    VerticalAlignment="Center"
@@ -445,14 +413,14 @@
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="*" MinHeight="160" />
                                 <RowDefinition Height="Auto" />
-                                <RowDefinition Height="185" MinHeight="120" />
+                                <RowDefinition Height="190" MinHeight="120" />
                             </Grid.RowDefinitions>
 
                             <DataGrid x:Name="ProcessesDataGrid"
                                       Grid.Row="0"
                                       Tag="{Binding}"
-                                      ItemsSource="{Binding VisibleProcesses}"
-                                      SelectedItem="{Binding SelectedProcess, Mode=TwoWay}"
+                                      ItemsSource="{Binding Processes.VisibleProcesses}"
+                                      SelectedItem="{Binding Processes.SelectedProcess, Mode=TwoWay}"
                                       AutoGenerateColumns="False"
                                       IsReadOnly="True"
                                       CanUserAddRows="False"
@@ -461,7 +429,8 @@
                                       SelectionUnit="FullRow"
                                       HeadersVisibility="Column"
                                       GridLinesVisibility="Horizontal"
-                                      RowHeight="32"
+                                      RowHeight="34"
+                                      Sorting="OnProcessesGridSorting"
                                       PreviewMouseRightButtonDown="OnDataGridPreviewMouseRightButtonDown"
                                       MouseDoubleClick="OnProcessGridMouseDoubleClick">
                                 <DataGrid.RowStyle>
@@ -524,7 +493,7 @@
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
 
-                                    <DataGridTemplateColumn Header="应用 / Windows 服务" Width="230" SortMemberPath="DisplayName">
+                                    <DataGridTemplateColumn Header="应用 / Windows 服务" Width="235" SortMemberPath="DisplayName">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
                                                 <StackPanel VerticalAlignment="Center" Margin="4,0">
@@ -538,7 +507,7 @@
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
 
-                                    <DataGridTextColumn Header="PID" Binding="{Binding ProcessId}" Width="68" ElementStyle="{StaticResource GridCellRightTextStyle}" />
+                                    <DataGridTextColumn Header="PID" Binding="{Binding ProcessId}" Width="66" SortMemberPath="ProcessId" ElementStyle="{StaticResource GridCellRightTextStyle}" />
 
                                     <DataGridTextColumn Header="读取速率" Binding="{Binding ReadBytesPerSec, Converter={StaticResource BytesPerSecConverter}}" Width="100" SortMemberPath="ReadBytesPerSec">
                                         <DataGridTextColumn.ElementStyle>
@@ -558,13 +527,13 @@
                                         </DataGridTextColumn.ElementStyle>
                                     </DataGridTextColumn>
 
-                                    <DataGridTextColumn Header="总速率" Binding="{Binding TotalBytesPerSec, Converter={StaticResource BytesPerSecConverter}}" Width="96" SortMemberPath="TotalBytesPerSec" ElementStyle="{StaticResource GridCellRightTextStyle}" />
+                                    <DataGridTextColumn Header="总速率" Binding="{Binding TotalBytesPerSec, Converter={StaticResource BytesPerSecConverter}}" Width="96" SortMemberPath="TotalBytesPerSec" SortDirection="Descending" ElementStyle="{StaticResource GridCellRightTextStyle}" />
                                     <DataGridTextColumn Header="IOPS" Binding="{Binding TotalIops, Converter={StaticResource IopsConverter}}" Width="64" SortMemberPath="TotalIops" ElementStyle="{StaticResource GridCellRightTextStyle}" />
                                     <DataGridTextColumn Header="累计读取" Binding="{Binding CumulativeReadBytes, Converter={StaticResource BytesSizeConverter}}" Width="88" SortMemberPath="CumulativeReadBytes" ElementStyle="{StaticResource GridCellRightTextStyle}" />
                                     <DataGridTextColumn Header="累计写入" Binding="{Binding CumulativeWriteBytes, Converter={StaticResource BytesSizeConverter}}" Width="88" SortMemberPath="CumulativeWriteBytes" ElementStyle="{StaticResource GridCellRightTextStyle}" />
                                     <DataGridTextColumn Header="延迟" Binding="{Binding AverageLatencyMs, Converter={StaticResource LatencyConverter}}" Width="74" SortMemberPath="AverageLatencyMs" ElementStyle="{StaticResource GridCellRightTextStyle}" />
 
-                                    <DataGridTextColumn Header="正在读写的主要文件路径" Binding="{Binding PrimaryFilePath}" Width="*" ElementStyle="{StaticResource GridCellTextStyle}">
+                                    <DataGridTextColumn Header="正在读写的主要文件路径" Binding="{Binding PrimaryFilePath}" Width="*" CanUserSort="False" ElementStyle="{StaticResource GridCellTextStyle}">
                                         <DataGridTextColumn.CellStyle>
                                             <Style TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}">
                                                 <Setter Property="ToolTip" Value="{Binding PrimaryFilePath}" />
@@ -576,7 +545,7 @@
 
                             <GridSplitter Grid.Row="1" Height="6" HorizontalAlignment="Stretch" Background="Transparent" />
 
-                            <!-- 底部：选中进程/服务的文件读写明细与快捷操作栏 -->
+                            <!-- 底部：选中进程/服务的文件读写明细与快捷操作栏（原地差分刷新不闪断） -->
                             <Border Grid.Row="2" Style="{StaticResource FluentCardStyle}" Padding="10,8">
                                 <DockPanel>
                                     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
@@ -585,55 +554,55 @@
                                             <TextBlock Margin="10,0,0,0"
                                                        VerticalAlignment="Center"
                                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                                       Visibility="{Binding SelectedProcess, Converter={StaticResource NullToVisibilityConverter}}">
+                                                       Visibility="{Binding Processes.SelectedProcess, Converter={StaticResource NullToVisibilityConverter}}">
                                                 <Run Text="—" />
-                                                <Run Text="{Binding SelectedProcess.DisplayName, Mode=OneWay}" FontWeight="SemiBold" />
+                                                <Run Text="{Binding Processes.SelectedProcess.DisplayName, Mode=OneWay}" FontWeight="SemiBold" />
                                                 <Run Text=" (PID " />
-                                                <Run Text="{Binding SelectedProcess.ProcessId, Mode=OneWay}" />
+                                                <Run Text="{Binding Processes.SelectedProcess.ProcessId, Mode=OneWay}" />
                                                 <Run Text=")" />
                                             </TextBlock>
                                         </StackPanel>
 
                                         <StackPanel DockPanel.Dock="Right"
                                                     Orientation="Horizontal"
-                                                    Visibility="{Binding SelectedProcess, Converter={StaticResource NullToVisibilityConverter}}">
+                                                    Visibility="{Binding Processes.SelectedProcess, Converter={StaticResource NullToVisibilityConverter}}">
                                             <Button Content="详情与命令行"
                                                     Style="{StaticResource CompactButtonStyle}"
                                                     Command="{Binding OpenDetailsCommand}"
-                                                    CommandParameter="{Binding SelectedProcess}"
+                                                    CommandParameter="{Binding Processes.SelectedProcess}"
                                                     Margin="0,0,6,0" />
                                             <Button Content="打开程序位置"
                                                     Style="{StaticResource CompactButtonStyle}"
                                                     Command="{Binding OpenExecutableFolderCommand}"
-                                                    CommandParameter="{Binding SelectedProcess}"
-                                                    IsEnabled="{Binding SelectedProcess.HasExecutablePath}"
+                                                    CommandParameter="{Binding Processes.SelectedProcess}"
+                                                    IsEnabled="{Binding Processes.SelectedProcess.HasExecutablePath}"
                                                     Margin="0,0,6,0" />
                                             <Button Content="停止服务"
                                                     Style="{StaticResource CompactButtonStyle}"
                                                     Command="{Binding StopServiceCommand}"
-                                                    CommandParameter="{Binding SelectedProcess}"
-                                                    Visibility="{Binding SelectedProcess.CanControlService, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                    CommandParameter="{Binding Processes.SelectedProcess}"
+                                                    Visibility="{Binding Processes.SelectedProcess.CanControlService, Converter={StaticResource BoolToVisibilityConverter}}"
                                                     Margin="0,0,6,0" />
                                             <Button Content="终止进程"
                                                     Style="{StaticResource CompactButtonStyle}"
                                                     Foreground="{StaticResource DangerAccentBrush}"
                                                     Command="{Binding TerminateProcessCommand}"
-                                                    CommandParameter="{Binding SelectedProcess}"
-                                                    IsEnabled="{Binding SelectedProcess.CanTerminateProcess}" />
+                                                    CommandParameter="{Binding Processes.SelectedProcess}"
+                                                    IsEnabled="{Binding Processes.SelectedProcess.CanTerminateProcess}" />
                                         </StackPanel>
                                     </DockPanel>
 
                                     <Grid>
-                                        <TextBlock Text="在上方列表选中任意应用或 Windows 服务，可查看其正在该硬盘上读写的全部具体文件路径及字节统计；双击行可查看完整命令行。"
+                                        <TextBlock Text="在上方列表选中任意应用或 Windows 服务，可查看其正在该硬盘上读写的全部具体文件路径及字节统计；选中 System (PID 4) 时还将展示关联写入进程线索。"
                                                    HorizontalAlignment="Center"
                                                    VerticalAlignment="Center"
                                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                                   Visibility="{Binding SelectedProcess, Converter={StaticResource NullToVisibilityConverter}, ConverterParameter=Invert}" />
+                                                   Visibility="{Binding Processes.SelectedProcess, Converter={StaticResource NullToVisibilityConverter}, ConverterParameter=Invert}" />
 
                                         <DataGrid x:Name="ActiveFilesDataGrid"
                                                   Tag="{Binding}"
-                                                  ItemsSource="{Binding SelectedProcess.ActiveFiles}"
-                                                  Visibility="{Binding SelectedProcess, Converter={StaticResource NullToVisibilityConverter}}"
+                                                  ItemsSource="{Binding Processes.SelectedProcess.ActiveFiles}"
+                                                  Visibility="{Binding Processes.SelectedProcess, Converter={StaticResource NullToVisibilityConverter}}"
                                                   AutoGenerateColumns="False"
                                                   IsReadOnly="True"
                                                   CanUserAddRows="False"
@@ -654,11 +623,12 @@
                                             </DataGrid.ContextMenu>
                                             <DataGrid.Columns>
                                                 <DataGridTextColumn Header="正在读写的具体文件路径" Binding="{Binding FilePath}" Width="*" ElementStyle="{StaticResource GridCellTextStyle}" />
-                                                <DataGridTextColumn Header="累计读取" Binding="{Binding ReadBytes, Converter={StaticResource BytesSizeConverter}}" Width="95" ElementStyle="{StaticResource GridCellRightTextStyle}" />
-                                                <DataGridTextColumn Header="累计写入" Binding="{Binding WriteBytes, Converter={StaticResource BytesSizeConverter}}" Width="95" ElementStyle="{StaticResource GridCellRightTextStyle}" />
-                                                <DataGridTextColumn Header="读次数" Binding="{Binding ReadOps}" Width="72" ElementStyle="{StaticResource GridCellRightTextStyle}" />
-                                                <DataGridTextColumn Header="写次数" Binding="{Binding WriteOps}" Width="72" ElementStyle="{StaticResource GridCellRightTextStyle}" />
-                                                <DataGridTextColumn Header="最近访问" Binding="{Binding LastActiveUtc, Converter={StaticResource LocalTimeConverter}}" Width="96" ElementStyle="{StaticResource GridCellRightTextStyle}" />
+                                                <DataGridTextColumn Header="关联写入方线索" Binding="{Binding AttributedOwnerHint}" Width="165" ElementStyle="{StaticResource GridCellTextStyle}" />
+                                                <DataGridTextColumn Header="累计读取" Binding="{Binding ReadBytes, Converter={StaticResource BytesSizeConverter}}" Width="90" ElementStyle="{StaticResource GridCellRightTextStyle}" />
+                                                <DataGridTextColumn Header="累计写入" Binding="{Binding WriteBytes, Converter={StaticResource BytesSizeConverter}}" Width="90" ElementStyle="{StaticResource GridCellRightTextStyle}" />
+                                                <DataGridTextColumn Header="读次数" Binding="{Binding ReadOps}" Width="66" ElementStyle="{StaticResource GridCellRightTextStyle}" />
+                                                <DataGridTextColumn Header="写次数" Binding="{Binding WriteOps}" Width="66" ElementStyle="{StaticResource GridCellRightTextStyle}" />
+                                                <DataGridTextColumn Header="最近访问" Binding="{Binding LastActiveUtc, Converter={StaticResource LocalTimeConverter}}" Width="92" ElementStyle="{StaticResource GridCellRightTextStyle}" />
                                             </DataGrid.Columns>
                                         </DataGrid>
                                     </Grid>
@@ -672,27 +642,27 @@
                         <DockPanel Margin="0,6,0,0">
                             <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
                                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <ComboBox SelectedIndex="{Binding LogOperationFilter, Mode=TwoWay, Converter={StaticResource EnumToIntConverter}}" Width="110" Margin="0,0,8,0">
+                                    <ComboBox SelectedIndex="{Binding ActivityLog.OperationFilter, Mode=TwoWay, Converter={StaticResource EnumToIntConverter}}" Width="110" Margin="0,0,8,0">
                                         <ComboBoxItem Content="全部操作" />
                                         <ComboBoxItem Content="仅读取" />
                                         <ComboBoxItem Content="仅写入" />
                                     </ComboBox>
                                     <CheckBox Content="每秒自动刷新"
-                                              IsChecked="{Binding IsLogAutoRefresh, Mode=TwoWay}"
+                                              IsChecked="{Binding ActivityLog.IsAutoRefresh, Mode=TwoWay}"
                                               VerticalAlignment="Center"
                                               Margin="0,0,10,0" />
                                     <Button Content="立即刷新"
                                             Style="{StaticResource CompactButtonStyle}"
-                                            Command="{Binding RefreshVisibleLogsCommand}"
+                                            Command="{Binding ActivityLog.RefreshCommand}"
                                             Margin="0,0,8,0" />
                                     <Button Content="导出日志 CSV"
                                             Style="{StaticResource CompactButtonStyle}"
-                                            Command="{Binding ExportActivityLogCsvCommand}" />
+                                            Command="{Binding ActivityLog.ExportCsvCommand}" />
                                 </StackPanel>
 
                                 <Grid DockPanel.Dock="Right" Width="280" HorizontalAlignment="Right">
                                     <TextBox x:Name="LogSearchBox"
-                                             Text="{Binding LogSearchText, UpdateSourceTrigger=PropertyChanged}"
+                                             Text="{Binding ActivityLog.SearchText, UpdateSourceTrigger=PropertyChanged}"
                                              Padding="8,4" />
                                     <TextBlock Text="在历史日志中筛选文件、进程或服务..."
                                                IsHitTestVisible="False"
@@ -705,8 +675,8 @@
 
                             <DataGrid x:Name="LogsDataGrid"
                                       Tag="{Binding}"
-                                      ItemsSource="{Binding VisibleLogs}"
-                                      SelectedItem="{Binding SelectedLogEntry, Mode=TwoWay}"
+                                      ItemsSource="{Binding ActivityLog.VisibleLogs}"
+                                      SelectedItem="{Binding ActivityLog.SelectedEntry, Mode=TwoWay}"
                                       AutoGenerateColumns="False"
                                       IsReadOnly="True"
                                       CanUserAddRows="False"
@@ -728,8 +698,8 @@
                                     </ContextMenu>
                                 </DataGrid.ContextMenu>
                                 <DataGrid.Columns>
-                                    <DataGridTextColumn Header="时间" Binding="{Binding TimestampUtc, Converter={StaticResource LocalTimeConverter}}" Width="92" ElementStyle="{StaticResource GridCellRightTextStyle}" />
-                                    <DataGridTemplateColumn Header="操作" Width="60">
+                                    <DataGridTextColumn Header="时间" Binding="{Binding TimestampUtc, Converter={StaticResource LocalTimeConverter}}" Width="90" ElementStyle="{StaticResource GridCellRightTextStyle}" />
+                                    <DataGridTemplateColumn Header="操作" Width="56">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
                                                 <Border Background="{Binding Operation, Converter={StaticResource OperationBrushConverter}}"
@@ -745,12 +715,14 @@
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTextColumn Header="应用 / 服务" Binding="{Binding DisplayName}" Width="210" ElementStyle="{StaticResource GridCellTextStyle}" />
-                                    <DataGridTextColumn Header="PID" Binding="{Binding ProcessId}" Width="66" ElementStyle="{StaticResource GridCellRightTextStyle}" />
-                                    <DataGridTextColumn Header="盘符/硬盘" Binding="{Binding DriveOrDisk}" Width="80" ElementStyle="{StaticResource GridCellTextStyle}" />
-                                    <DataGridTextColumn Header="数据量" Binding="{Binding Bytes, Converter={StaticResource BytesSizeConverter}}" Width="88" ElementStyle="{StaticResource GridCellRightTextStyle}" />
-                                    <DataGridTextColumn Header="耗时" Binding="{Binding ElapsedTimeMs, Converter={StaticResource LatencyConverter}}" Width="74" ElementStyle="{StaticResource GridCellRightTextStyle}" />
+                                    <DataGridTextColumn Header="来源" Binding="{Binding Source, Converter={StaticResource IoSourceLabelConverter}}" Width="72" ElementStyle="{StaticResource GridCellTextStyle}" />
+                                    <DataGridTextColumn Header="应用 / 服务" Binding="{Binding DisplayName}" Width="200" ElementStyle="{StaticResource GridCellTextStyle}" />
+                                    <DataGridTextColumn Header="PID" Binding="{Binding ProcessId}" Width="64" ElementStyle="{StaticResource GridCellRightTextStyle}" />
+                                    <DataGridTextColumn Header="盘符/硬盘" Binding="{Binding DriveOrDisk}" Width="82" ElementStyle="{StaticResource GridCellTextStyle}" />
+                                    <DataGridTextColumn Header="数据量" Binding="{Binding Bytes, Converter={StaticResource BytesSizeConverter}}" Width="84" ElementStyle="{StaticResource GridCellRightTextStyle}" />
+                                    <DataGridTextColumn Header="耗时" Binding="{Binding ElapsedTimeMs, Converter={StaticResource LatencyConverter}}" Width="70" ElementStyle="{StaticResource GridCellRightTextStyle}" />
                                     <DataGridTextColumn Header="文件路径" Binding="{Binding FilePath}" Width="*" ElementStyle="{StaticResource GridCellTextStyle}" />
+                                    <DataGridTextColumn Header="关联线索" Binding="{Binding AttributedOwnerHint}" Width="140" ElementStyle="{StaticResource GridCellTextStyle}" />
                                 </DataGrid.Columns>
                             </DataGrid>
                         </DockPanel>
@@ -759,21 +731,45 @@
             </Grid>
         </Grid>
 
-        <!-- 底部状态栏 -->
+        <!-- 底部状态栏（含 ETW 丢包指示与可点击诊断日志入口） -->
         <Border Grid.Row="1"
                 Background="{DynamicResource ControlFillColorSecondaryBrush}"
                 BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                 BorderThickness="0,1,0,0"
-                Padding="14,6">
+                Padding="14,5">
             <DockPanel>
-                <TextBlock DockPanel.Dock="Right"
-                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                           FontSize="11.5">
-                    <Run Text="ETW 会话：DiskWatcher-Kernel-Session  ·  " />
-                    <Run Text="双击行可查看完整命令行与文件明细" />
-                </TextBlock>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Visibility="{Binding HasDroppedEvents, Converter={StaticResource BoolToVisibilityConverter}}"
+                            Background="{StaticResource WarningAccentBrush}"
+                            CornerRadius="4"
+                            Padding="6,1"
+                            Margin="0,0,10,0"
+                            VerticalAlignment="Center">
+                        <TextBlock Foreground="White" FontSize="11" FontWeight="SemiBold">
+                            <Run Text="丢包告警：ETW " />
+                            <Run Text="{Binding EtwEventsLost, Mode=OneWay}" />
+                            <Run Text=" / 队列 " />
+                            <Run Text="{Binding QueueDroppedEvents, Mode=OneWay}" />
+                        </TextBlock>
+                    </Border>
+
+                    <Button Content="运行诊断"
+                            Command="{Binding OpenDiagnosticsCommand}"
+                            Style="{StaticResource CompactButtonStyle}"
+                            Padding="8,2"
+                            FontSize="11.5"
+                            Margin="0,0,10,0"
+                            ToolTip="查看 ETW 丢包计数与内部运行诊断日志" />
+
+                    <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               FontSize="11.5"
+                               VerticalAlignment="Center"
+                               Text="ETW 会话：DiskWatcher-Kernel-Session · 双击行查看完整命令行" />
+                </StackPanel>
+
                 <TextBlock Text="{Binding StatusMessage}"
                            FontSize="11.5"
+                           VerticalAlignment="Center"
                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                            TextTrimming="CharacterEllipsis" />
             </DockPanel>

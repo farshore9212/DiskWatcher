@@ -8,21 +8,25 @@ public enum ProcessCategory
 }
 
 /// <summary>
-/// 聚合主键：(PID, ServiceName)。允许共享 svchost.exe 中的多个 Windows 服务独立成行统计。
+/// 聚合主键：(PID, ProcessStartTimeTicks, ServiceName)。
+/// 既允许共享 svchost.exe 中的多个 Windows 服务独立成行，也能在 PID 被系统复用时自动隔离新旧进程。
 /// </summary>
 public readonly struct ProcessKey : IEquatable<ProcessKey>
 {
     public int ProcessId { get; }
     public string ServiceKey { get; }
+    public long ProcessStartTimeTicks { get; }
 
-    public ProcessKey(int processId, string? serviceKey = null)
+    public ProcessKey(int processId, string? serviceKey = null, long processStartTimeTicks = 0)
     {
         ProcessId = processId;
         ServiceKey = string.IsNullOrWhiteSpace(serviceKey) ? string.Empty : serviceKey.Trim();
+        ProcessStartTimeTicks = processStartTimeTicks;
     }
 
     public bool Equals(ProcessKey other) =>
         ProcessId == other.ProcessId &&
+        ProcessStartTimeTicks == other.ProcessStartTimeTicks &&
         string.Equals(ServiceKey, other.ServiceKey, StringComparison.OrdinalIgnoreCase);
 
     public override bool Equals(object? obj) => obj is ProcessKey other && Equals(other);
@@ -31,6 +35,7 @@ public readonly struct ProcessKey : IEquatable<ProcessKey>
     {
         var hash = new HashCode();
         hash.Add(ProcessId);
+        hash.Add(ProcessStartTimeTicks);
         hash.Add(ServiceKey, StringComparer.OrdinalIgnoreCase);
         return hash.ToHashCode();
     }
@@ -39,7 +44,9 @@ public readonly struct ProcessKey : IEquatable<ProcessKey>
     public static bool operator !=(ProcessKey left, ProcessKey right) => !left.Equals(right);
 
     public override string ToString() =>
-        string.IsNullOrEmpty(ServiceKey) ? $"PID:{ProcessId}" : $"PID:{ProcessId}/{ServiceKey}";
+        string.IsNullOrEmpty(ServiceKey)
+            ? $"PID:{ProcessId}@{ProcessStartTimeTicks}"
+            : $"PID:{ProcessId}@{ProcessStartTimeTicks}/{ServiceKey}";
 }
 
 /// <summary>
@@ -50,6 +57,10 @@ public sealed record ProcessIdentity
     public required int ProcessId { get; init; }
     public required string ProcessName { get; init; }
     public required ProcessCategory Category { get; init; }
+
+    /// <summary>进程创建时间戳（Windows FILETIME / UTC ticks），用于防止 PID 复用导致的误归因与误杀。</summary>
+    public long ProcessStartTimeTicks { get; init; }
+
     public string? ServiceName { get; init; }
     public string? ServiceDisplayName { get; init; }
     public string? ExecutablePath { get; init; }
@@ -57,7 +68,7 @@ public sealed record ProcessIdentity
     public string? FileDescription { get; init; }
     public bool IsCriticalSystemProcess { get; init; }
 
-    public ProcessKey Key => new(ProcessId, ServiceName);
+    public ProcessKey Key => new(ProcessId, ServiceName, ProcessStartTimeTicks);
 
     public string DisplayName
     {
@@ -94,7 +105,7 @@ public sealed record ProcessIdentity
 }
 
 /// <summary>
-/// 单个进程/服务访问某个文件的明细统计。
+/// 单个进程/服务访问某个文件的明细统计（含针对 System 缓存刷写的关联写入方提示）。
 /// </summary>
 public sealed record FileActivityEntry(
     string FilePath,
@@ -102,7 +113,8 @@ public sealed record FileActivityEntry(
     long WriteBytes,
     long ReadOps,
     long WriteOps,
-    DateTimeOffset LastActiveUtc)
+    DateTimeOffset LastActiveUtc,
+    string? AttributedOwnerHint = null)
 {
     public long TotalBytes => ReadBytes + WriteBytes;
 }
@@ -126,6 +138,7 @@ public sealed record ProcessActivitySummary
     public long CumulativeOperations { get; init; }
     public double AverageLatencyMs { get; init; }
     public string PrimaryFilePath { get; init; } = string.Empty;
+    public string? PrimaryFileOwnerHint { get; init; }
     public IReadOnlyList<FileActivityEntry> ActiveFiles { get; init; } = [];
     public DateTimeOffset LastActiveUtc { get; init; }
     public bool IsActiveInCurrentWindow => TotalBytesPerSec > 0 || TotalIops > 0;
@@ -164,10 +177,12 @@ public sealed record ActivityLogEntry(
     int ProcessId,
     string? ServiceName,
     IoOperation Operation,
+    IoEventSource Source,
     long Bytes,
     double ElapsedTimeMs,
     string DriveOrDisk,
-    string FilePath);
+    string FilePath,
+    string? AttributedOwnerHint = null);
 
 /// <summary>
 /// 单次周期快照，供 UI 批量增量刷新。
@@ -184,6 +199,8 @@ public sealed record MetricsSnapshot
     public int ActiveProcessCount { get; init; }
     public int TotalObservedProcessCount { get; init; }
     public long TotalCapturedEvents { get; init; }
+    public long EtwEventsLost { get; init; }
+    public long QueueDroppedEvents { get; init; }
     public IReadOnlyList<ProcessActivitySummary> Processes { get; init; } = [];
     public IReadOnlyList<ThroughputPoint> History { get; init; } = [];
     public IReadOnlyDictionary<int, DiskActivityBadge> DiskBadges { get; init; } =
