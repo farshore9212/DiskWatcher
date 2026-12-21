@@ -1,0 +1,193 @@
+namespace DiskWatcher.Core.Models;
+
+public enum ProcessCategory
+{
+    Application = 0,
+    WindowsService = 1,
+    SystemKernel = 2
+}
+
+/// <summary>
+/// 聚合主键：(PID, ServiceName)。允许共享 svchost.exe 中的多个 Windows 服务独立成行统计。
+/// </summary>
+public readonly struct ProcessKey : IEquatable<ProcessKey>
+{
+    public int ProcessId { get; }
+    public string ServiceKey { get; }
+
+    public ProcessKey(int processId, string? serviceKey = null)
+    {
+        ProcessId = processId;
+        ServiceKey = string.IsNullOrWhiteSpace(serviceKey) ? string.Empty : serviceKey.Trim();
+    }
+
+    public bool Equals(ProcessKey other) =>
+        ProcessId == other.ProcessId &&
+        string.Equals(ServiceKey, other.ServiceKey, StringComparison.OrdinalIgnoreCase);
+
+    public override bool Equals(object? obj) => obj is ProcessKey other && Equals(other);
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(ProcessId);
+        hash.Add(ServiceKey, StringComparer.OrdinalIgnoreCase);
+        return hash.ToHashCode();
+    }
+
+    public static bool operator ==(ProcessKey left, ProcessKey right) => left.Equals(right);
+    public static bool operator !=(ProcessKey left, ProcessKey right) => !left.Equals(right);
+
+    public override string ToString() =>
+        string.IsNullOrEmpty(ServiceKey) ? $"PID:{ProcessId}" : $"PID:{ProcessId}/{ServiceKey}";
+}
+
+/// <summary>
+/// 解析后的应用 / Windows 服务 / 系统内核身份信息。
+/// </summary>
+public sealed record ProcessIdentity
+{
+    public required int ProcessId { get; init; }
+    public required string ProcessName { get; init; }
+    public required ProcessCategory Category { get; init; }
+    public string? ServiceName { get; init; }
+    public string? ServiceDisplayName { get; init; }
+    public string? ExecutablePath { get; init; }
+    public string? CommandLine { get; init; }
+    public string? FileDescription { get; init; }
+    public bool IsCriticalSystemProcess { get; init; }
+
+    public ProcessKey Key => new(ProcessId, ServiceName);
+
+    public string DisplayName
+    {
+        get
+        {
+            if (Category == ProcessCategory.WindowsService && !string.IsNullOrWhiteSpace(ServiceName))
+            {
+                return string.IsNullOrWhiteSpace(ServiceDisplayName) ||
+                       string.Equals(ServiceDisplayName, ServiceName, StringComparison.OrdinalIgnoreCase)
+                    ? ServiceName
+                    : $"{ServiceDisplayName} ({ServiceName})";
+            }
+
+            if (ProcessId == 4)
+            {
+                return "System (内核 / 缓存刷写)";
+            }
+
+            if (ProcessId == 0)
+            {
+                return "System Idle";
+            }
+
+            return string.IsNullOrWhiteSpace(ProcessName) ? $"PID {ProcessId}" : ProcessName;
+        }
+    }
+
+    public string CategoryLabel => Category switch
+    {
+        ProcessCategory.WindowsService => "服务",
+        ProcessCategory.SystemKernel => "系统",
+        _ => "应用"
+    };
+}
+
+/// <summary>
+/// 单个进程/服务访问某个文件的明细统计。
+/// </summary>
+public sealed record FileActivityEntry(
+    string FilePath,
+    long ReadBytes,
+    long WriteBytes,
+    long ReadOps,
+    long WriteOps,
+    DateTimeOffset LastActiveUtc)
+{
+    public long TotalBytes => ReadBytes + WriteBytes;
+}
+
+/// <summary>
+/// 聚合后的单个进程/服务实时与累计 I/O 统计快照。
+/// </summary>
+public sealed record ProcessActivitySummary
+{
+    public required ProcessKey Key { get; init; }
+    public required ProcessIdentity Identity { get; init; }
+    public double ReadBytesPerSec { get; init; }
+    public double WriteBytesPerSec { get; init; }
+    public double TotalBytesPerSec => ReadBytesPerSec + WriteBytesPerSec;
+    public double ReadIops { get; init; }
+    public double WriteIops { get; init; }
+    public double TotalIops => ReadIops + WriteIops;
+    public long CumulativeReadBytes { get; init; }
+    public long CumulativeWriteBytes { get; init; }
+    public long CumulativeTotalBytes => CumulativeReadBytes + CumulativeWriteBytes;
+    public long CumulativeOperations { get; init; }
+    public double AverageLatencyMs { get; init; }
+    public string PrimaryFilePath { get; init; } = string.Empty;
+    public IReadOnlyList<FileActivityEntry> ActiveFiles { get; init; } = [];
+    public DateTimeOffset LastActiveUtc { get; init; }
+    public bool IsActiveInCurrentWindow => TotalBytesPerSec > 0 || TotalIops > 0;
+}
+
+/// <summary>
+/// 实时速率折线图的单秒采样点。
+/// </summary>
+public readonly record struct ThroughputPoint(
+    DateTimeOffset TimestampUtc,
+    double ReadBytesPerSec,
+    double WriteBytesPerSec,
+    double ReadIops,
+    double WriteIops)
+{
+    public double TotalBytesPerSec => ReadBytesPerSec + WriteBytesPerSec;
+    public double TotalIops => ReadIops + WriteIops;
+}
+
+/// <summary>
+/// 左侧硬盘/卷列表的轻量实时吞吐徽章。
+/// </summary>
+public readonly record struct DiskActivityBadge(double ReadBytesPerSec, double WriteBytesPerSec)
+{
+    public double TotalBytesPerSec => ReadBytesPerSec + WriteBytesPerSec;
+}
+
+/// <summary>
+/// 历史活动日志单条记录。
+/// </summary>
+public sealed record ActivityLogEntry(
+    DateTimeOffset TimestampUtc,
+    ProcessCategory Category,
+    string DisplayName,
+    string ProcessName,
+    int ProcessId,
+    string? ServiceName,
+    IoOperation Operation,
+    long Bytes,
+    double ElapsedTimeMs,
+    string DriveOrDisk,
+    string FilePath);
+
+/// <summary>
+/// 单次周期快照，供 UI 批量增量刷新。
+/// </summary>
+public sealed record MetricsSnapshot
+{
+    public required DateTimeOffset TimestampUtc { get; init; }
+    public double TotalReadBytesPerSec { get; init; }
+    public double TotalWriteBytesPerSec { get; init; }
+    public double TotalReadIops { get; init; }
+    public double TotalWriteIops { get; init; }
+    public long SessionCumulativeReadBytes { get; init; }
+    public long SessionCumulativeWriteBytes { get; init; }
+    public int ActiveProcessCount { get; init; }
+    public int TotalObservedProcessCount { get; init; }
+    public long TotalCapturedEvents { get; init; }
+    public IReadOnlyList<ProcessActivitySummary> Processes { get; init; } = [];
+    public IReadOnlyList<ThroughputPoint> History { get; init; } = [];
+    public IReadOnlyDictionary<int, DiskActivityBadge> DiskBadges { get; init; } =
+        new Dictionary<int, DiskActivityBadge>();
+    public IReadOnlyDictionary<string, DiskActivityBadge> VolumeBadges { get; init; } =
+        new Dictionary<string, DiskActivityBadge>(StringComparer.OrdinalIgnoreCase);
+}

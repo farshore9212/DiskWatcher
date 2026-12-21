@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/DiskWatcher.Core/DiskWatcher.Core.csproj" />
+    <Project Path="src/DiskWatcher.Windows/DiskWatcher.Windows.csproj" />
+    <Project Path="src/DiskWatcher.App/DiskWatcher.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DiskWatcher.Core.Tests/DiskWatcher.Core.Tests.csproj" />
+  </Folder>
+</Solution>
