@@ -51,14 +51,15 @@ Launch
 try {
   Start-Sleep -Seconds 14; Shot "01-light"
   $c0=$app.TotalProcessorTime; Start-Sleep -Seconds 10; $app.Refresh(); Write-Host ("CPU while visible: {0:N1}% of one core, working set {1:N0} MB" -f (($app.TotalProcessorTime-$c0).TotalSeconds*10), ($app.WorkingSet64/1MB))
-  $e=Find "读写速率曲线"; if (-not $e) { $e=Find "对数刻度" }; $r=$e.Current.BoundingRectangle; Write-Host "chart $r"
-  if ($r.Width -gt 300) { Mouse ($r.Right-140) ($r.Y+70) "" } else { Mouse ($r.X+40) ($r.Y+120) "" }; Start-Sleep -Milliseconds 700; Shot "02-hover"
+  Click "收起曲线"; Start-Sleep -Seconds 1; $app.Refresh(); $c0=$app.TotalProcessorTime; Start-Sleep -Seconds 10; $app.Refresh(); Write-Host ("CPU with chart collapsed: {0:N1}%" -f (($app.TotalProcessorTime-$c0).TotalSeconds*10)); Shot "02-collapsed"; Click "显示曲线"
+  Add-Type -AssemblyName PresentationFramework; Write-Host "animations enabled: $([System.Windows.SystemParameters]::ClientAreaAnimation)"
+  $r=(Find "读写速率曲线").Current.BoundingRectangle; Write-Host "chart $r"
   Click "更多"; Start-Sleep -Milliseconds 500; Shot "03-menu"
   Click "主题"; Start-Sleep -Milliseconds 600; Click "深色"; Start-Sleep -Seconds 2
   Mouse 960 90 ""; Shot "04-dark"
-  $row=Find "pwsh.exe*"; $r=$row.Current.BoundingRectangle; Write-Host "row $r"
+  $row=Find "pwsh.exe"; $r=$row.Current.BoundingRectangle; Write-Host "row $r"
   Mouse ($r.X+30) ($r.Y+$r.Height/2) "left"; Start-Sleep -Seconds 1; Shot "05-dark-selected"
-  $row=Find "pwsh.exe*"; $r=$row.Current.BoundingRectangle; Mouse ($r.X+30) ($r.Y+$r.Height/2) "right"; Start-Sleep -Milliseconds 700; Shot "06-row-menu"
+  [U]::mouse_event(8,0,0,0,[UIntPtr]::Zero); [U]::mouse_event(16,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 800; Shot "06-row-menu"
   Keys "{ESC}"; Keys "{DELETE}" 1200; Shot "07-confirm"
   Keys "{ESC}"; Keys "{ENTER}" 1200; Shot "08-details"
   Keys "{ESC}"; Keys "^f" 300; Keys "zzz"; Shot "09-empty"
