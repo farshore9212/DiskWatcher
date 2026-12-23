@@ -32,6 +32,11 @@
         </StackPanel>
 
         <DataGrid x:Name="DiagnosticsGrid" Grid.Row="1" Style="{StaticResource GridStyle}" RowHeight="NaN" AutomationProperties.Name="诊断日志">
+            <DataGrid.RowStyle>
+                <Style TargetType="DataGridRow" BasedOn="{StaticResource GridRowStyle}">
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Message}" />
+                </Style>
+            </DataGrid.RowStyle>
             <DataGrid.Columns>
                 <DataGridTextColumn HeaderStyle="{StaticResource GridHeaderStyle}" Header="时间" Binding="{Binding TimestampUtc, Converter={StaticResource LocalTime}}" Width="104" CanUserSort="False" ElementStyle="{StaticResource CellSecondaryText}" />
                 <DataGridTemplateColumn HeaderStyle="{StaticResource GridHeaderStyle}" Header="级别" Width="76" CanUserSort="False">

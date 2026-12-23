@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -127,6 +128,9 @@ public sealed class ThroughputChartControl : FrameworkElement
         get => (Brush)GetValue(SurfaceBrushProperty);
         set => SetValue(SurfaceBrushProperty, value);
     }
+
+    /// <summary>自绘控件默认不出现在辅助功能树中，读屏软件会完全忽略它。</summary>
+    protected override AutomationPeer OnCreateAutomationPeer() => new FrameworkElementAutomationPeer(this);
 
     protected override int VisualChildrenCount => 1;
 

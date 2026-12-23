@@ -68,4 +68,15 @@ public sealed class NtPathTranslatorTests
 
         Assert.Equal(@"\Device\Mup\server\share\file.txt", result);
     }
+
+    [Fact]
+    public void Translate_HidesTransparentCompressionStream_ButKeepsOtherStreams()
+    {
+        var translator = CreateSampleTranslator();
+
+        Assert.Equal(@"C:\Windows\a.dll", translator.Translate(@"\Device\HarddiskVolume1\Windows\a.dll:WofCompressedData"));
+        Assert.True(translator.TryMatchVolume(@"\Device\HarddiskVolume1\Windows\a.dll:WofCompressedData", out _, out string matched));
+        Assert.Equal(@"C:\Windows\a.dll", matched);
+        Assert.Equal(@"C:\a.txt:Zone.Identifier", translator.Translate(@"\Device\HarddiskVolume1\a.txt:Zone.Identifier"));
+    }
 }

@@ -65,9 +65,12 @@ public sealed partial class DiskSidebarViewModel : ObservableObject
                 {
                     var volTarget = MonitorTarget.ForVolume(vol);
                     string fs = string.IsNullOrWhiteSpace(vol.FileSystem) ? "未知文件系统" : vol.FileSystem;
-                    string volSub = vol.TotalSizeBytes > 0
-                        ? $"可用 {ByteRateFormatter.FormatBytes(vol.FreeSpaceBytes)}"
-                        : fs;
+                    string volSub = vol switch
+                    {
+                        { TotalSizeBytes: <= 0 } => fs,
+                        { MountPaths.Count: > 0 } => $"可用 {ByteRateFormatter.FormatBytes(vol.FreeSpaceBytes)}",
+                        _ => $"共 {ByteRateFormatter.FormatBytes(vol.TotalSizeBytes)}"
+                    };
 
                     Targets.Add(new TargetNavItemViewModel
                     {

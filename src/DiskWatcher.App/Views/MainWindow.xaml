@@ -375,6 +375,11 @@
                                       MouseMove="OnProcessesGridMouseMove"
                                       MouseLeave="OnProcessesGridMouseLeave"
                                       AutomationProperties.Name="应用与服务">
+                                <DataGrid.RowStyle>
+                                    <Style TargetType="DataGridRow" BasedOn="{StaticResource GridRowStyle}">
+                                        <Setter Property="AutomationProperties.Name" Value="{Binding DisplayName}" />
+                                    </Style>
+                                </DataGrid.RowStyle>
                                 <DataGrid.ContextMenu>
                                     <ContextMenu Opened="OnProcessesMenuOpened" Closed="OnProcessesMenuClosed">
                                         <MenuItem Header="查看详情"
@@ -557,6 +562,11 @@
                                               PreviewMouseRightButtonDown="OnGridPreviewMouseRightButtonDown"
                                               PreviewKeyDown="OnFilesGridPreviewKeyDown"
                                               AutomationProperties.Name="文件明细">
+                                        <DataGrid.RowStyle>
+                                            <Style TargetType="DataGridRow" BasedOn="{StaticResource GridRowStyle}">
+                                                <Setter Property="AutomationProperties.Name" Value="{Binding FilePath}" />
+                                            </Style>
+                                        </DataGrid.RowStyle>
                                         <DataGrid.ContextMenu>
                                             <ContextMenu>
                                                 <MenuItem Header="打开文件所在文件夹"
@@ -605,6 +615,11 @@
                                       PreviewMouseRightButtonDown="OnGridPreviewMouseRightButtonDown"
                                       PreviewKeyDown="OnLogsGridPreviewKeyDown"
                                       AutomationProperties.Name="活动日志">
+                                <DataGrid.RowStyle>
+                                    <Style TargetType="DataGridRow" BasedOn="{StaticResource GridRowStyle}">
+                                        <Setter Property="AutomationProperties.Name" Value="{Binding DisplayName}" />
+                                    </Style>
+                                </DataGrid.RowStyle>
                                 <DataGrid.ContextMenu>
                                     <ContextMenu Opened="OnLogsMenuOpened" Closed="OnLogsMenuClosed">
                                         <MenuItem Header="在“应用与服务”中查看此程序"

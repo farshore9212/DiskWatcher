@@ -44,7 +44,7 @@ public sealed record VolumeInfo
     /// <summary>卷总容量（字节）。</summary>
     public long TotalSizeBytes { get; init; }
 
-    /// <summary>卷可用空间（字节）。</summary>
+    /// <summary>卷可用空间（字节）。没有挂载点的卷不会去查询，此值为 0，不代表空间已满。</summary>
     public long FreeSpaceBytes { get; init; }
 
     /// <summary>该卷所映射的物理硬盘区段列表（支持跨区卷/动态卷跨多块物理硬盘）。</summary>
