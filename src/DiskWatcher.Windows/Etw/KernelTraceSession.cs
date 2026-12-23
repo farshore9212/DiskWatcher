@@ -1,3 +1,4 @@
+using DiskWatcher.Core.Collections;
 using DiskWatcher.Core.Correlation;
 using DiskWatcher.Core.Models;
 using DiskWatcher.Core.Processes;
@@ -20,6 +21,9 @@ internal sealed class KernelTraceSession
     /// <summary>wdm.h 中的 IRP_PAGING_IO：由缓存 / 内存管理器发起，而非程序直接调用读写接口。</summary>
     private const int IrpPagingIo = 0x2;
 
+    /// <summary>ntstatus.h 中的 STATUS_FLT_DISALLOW_FAST_IO：fast I/O 被拒绝，系统会立即改用 IRP 重新执行同一次读写。</summary>
+    private const int StatusFastIoDisallowed = unchecked((int)0xC01C0004);
+
     /// <param name="OnEndedUnexpectedly">会话并非由我方停止时在泵线程上回调；第二个参数为导致中断的异常，外部正常停止时为 null。</param>
     public sealed record Callbacks(
         Action<DiskIoEvent> OnIoEvent,
@@ -34,6 +38,7 @@ internal sealed class KernelTraceSession
 
     // 以下关联数据只在泵线程上访问
     private readonly FileActivityCorrelator _correlator = new();
+    private readonly GenerationalCache<ulong, DiskIoEvent> _pendingFastIo = new(capacity: 4096);
 
     private int _endState;
     private volatile bool _ended;
@@ -157,6 +162,7 @@ internal sealed class KernelTraceSession
             kernel.DiskIOWrite += data => CorrelateDiskIo(data, IoOperation.Write);
             kernel.FileIORead += data => EmitFileIo(data, IoOperation.Read);
             kernel.FileIOWrite += data => EmitFileIo(data, IoOperation.Write);
+            kernel.FileIOOperationEnd += OnFileIoEnd;
         }
     }
 
@@ -261,7 +267,8 @@ internal sealed class KernelTraceSession
         }
 
         ulong fileKey = data.FileKey;
-        if (_correlator.IsDuplicateFileIo(fileKey, operation, isPagingIo: ((int)data.IoFlags & IrpPagingIo) != 0))
+        int ioFlags = (int)data.IoFlags;
+        if (_correlator.IsDuplicateFileIo(fileKey, operation, isPagingIo: (ioFlags & IrpPagingIo) != 0))
         {
             return;
         }
@@ -278,7 +285,7 @@ internal sealed class KernelTraceSession
         int processId = data.ProcessID;
         var (hintProcessId, hintRole) = CorrelateOwner(fileKey, processId, operation);
 
-        _callbacks.OnIoEvent(new DiskIoEvent(
+        var ioEvent = new DiskIoEvent(
             TimestampUtc: ToUtcOffset(data.TimeStamp),
             DiskNumber: diskNumber,
             ByteOffset: -1,
@@ -291,7 +298,30 @@ internal sealed class KernelTraceSession
             ElapsedTimeMs: 0,
             FileKey: fileKey,
             HintOwnerProcessId: hintProcessId,
-            HintOwnerRole: hintRole));
+            HintOwnerRole: hintRole);
+
+        if (ioFlags == 0)
+        {
+            // 没有 IRP 标志说明是 fast I/O：它可能被拒绝并以 IRP 重试，需等结束事件确认后再上报，否则同一次读写会计两次
+            _pendingFastIo.Set(data.IrpPtr, ioEvent);
+        }
+        else
+        {
+            _callbacks.OnIoEvent(ioEvent);
+        }
+    }
+
+    private void OnFileIoEnd(FileIOOpEndTraceData data)
+    {
+        ulong irp = data.IrpPtr;
+        if (_pendingFastIo.TryGetValue(irp, out var ioEvent))
+        {
+            _pendingFastIo.Remove(irp);
+            if (!_ended && data.NtStatus != StatusFastIoDisallowed)
+            {
+                _callbacks.OnIoEvent(ioEvent);
+            }
+        }
     }
 
     /// <summary>普通进程的 I/O 记入文件关联表；System (PID 4) 的 I/O 则反查此前访问过该文件的进程。</summary>

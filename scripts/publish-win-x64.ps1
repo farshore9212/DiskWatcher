@@ -18,11 +18,12 @@ param(
 $ErrorActionPreference = "Stop"
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 
-# PowerShell 默认不会因外部命令失败而中断，必须自行检查退出码，否则测试失败后仍会继续发布
-function Invoke-DotNet {
-    dotnet @args
+# PowerShell 默认不会因外部命令失败而中断，必须自行检查退出码，否则测试失败后仍会继续发布。
+# 参数以字符串数组传入：直接写成函数参数时，PowerShell 会把 -p:Name=Value 拆成两个参数
+function Invoke-DotNet([string[]]$Arguments) {
+    dotnet @Arguments
     if ($LASTEXITCODE -ne 0) {
-        throw "dotnet $($args[0]) 失败，退出码 $LASTEXITCODE"
+        throw "dotnet $($Arguments[0]) 失败，退出码 $LASTEXITCODE"
     }
 }
 
@@ -30,7 +31,7 @@ Push-Location $RepoRoot
 try {
     if (-not $SkipTests) {
         Write-Host "==> 编译解决方案并运行全部测试（非管理员运行时会跳过 ETW 等集成测试）..." -ForegroundColor Cyan
-        Invoke-DotNet test DiskWatcher.slnx -c Release --logger "console;verbosity=detailed"
+        Invoke-DotNet @("test", "DiskWatcher.slnx", "-c", "Release", "--logger", "console;verbosity=detailed")
     }
 
     $selfContained = if ($FrameworkDependent) { "false" } else { "true" }
@@ -42,14 +43,16 @@ try {
     }
 
     # 单文件相关的其余选项统一定义在 DiskWatcher.App.csproj 中
-    Invoke-DotNet publish src/DiskWatcher.App/DiskWatcher.App.csproj `
-        -c Release `
-        -r win-x64 `
-        --self-contained $selfContained `
-        -p:PublishSingleFile=true `
-        -p:DebugType=none `
-        -p:DebugSymbols=false `
-        -o $OutputDir
+    Invoke-DotNet @(
+        "publish", "src/DiskWatcher.App/DiskWatcher.App.csproj",
+        "-c", "Release",
+        "-r", "win-x64",
+        "--self-contained", $selfContained,
+        "-p:PublishSingleFile=true",
+        "-p:DebugType=none",
+        "-p:DebugSymbols=false",
+        "-o", $OutputDir
+    )
 
     if (-not (Test-Path (Join-Path $OutputDir "DiskWatcher.exe"))) {
         throw "未找到预期产物：$OutputDir/DiskWatcher.exe"
