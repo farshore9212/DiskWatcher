@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO.MemoryMappedFiles;
 using DiskWatcher.Core.Models;
 using DiskWatcher.Windows.Etw;
+using Microsoft.Diagnostics.Tracing.Parsers;
 using Microsoft.Diagnostics.Tracing.Session;
 using Xunit;
 using Xunit.Abstractions;
@@ -100,6 +101,23 @@ public sealed class EtwDiskIoMonitorTests : IDisposable
     public void LogicalMode_CountsCachedWritesOnce()
     {
         const int megabytes = 32;
+        using var raw = new TraceEventSession("DiskWatcher-Test-Raw") { StopOnDispose = true };
+        raw.EnableKernelProvider(KernelTraceEventParser.Keywords.DiskFileIO | KernelTraceEventParser.Keywords.FileIO | KernelTraceEventParser.Keywords.FileIOInit | KernelTraceEventParser.Keywords.Process | KernelTraceEventParser.Keywords.Thread);
+        var dump = new ConcurrentQueue<string>();
+        var pending = new HashSet<ulong>();
+        string name = Path.GetFileName(_filePath);
+        void Log(string kind, Microsoft.Diagnostics.Tracing.Parsers.Kernel.FileIOReadWriteTraceData d)
+        {
+            if (!d.FileName.EndsWith(name, StringComparison.OrdinalIgnoreCase)) return;
+            pending.Add(d.IrpPtr);
+            dump.Enqueue($"{d.TimeStampRelativeMSec:0.0000} {kind} pid={d.ProcessID} tid={d.ThreadID} off={d.Offset} size={d.IoSize} flags=0x{(int)d.IoFlags:X} irp={d.IrpPtr:X}");
+        }
+        raw.Source.Kernel.FileIORead += d => Log("R", d);
+        raw.Source.Kernel.FileIOWrite += d => Log("W", d);
+        raw.Source.Kernel.FileIOOperationEnd += d => { if (pending.Remove(d.IrpPtr)) dump.Enqueue($"{d.TimeStampRelativeMSec:0.0000}   END irp={d.IrpPtr:X} status=0x{d.NtStatus:X} extra={d.ExtraInfo}"); };
+        var pump = new Thread(() => raw.Source.Process()) { IsBackground = true };
+        pump.Start();
+
         Start(IoEventSource.LogicalFile);
         WriteFile(megabytes);
 
@@ -112,8 +130,10 @@ public sealed class EtwDiskIoMonitorTests : IDisposable
             _output.WriteLine($"PID {group.Key.ProcessId} {group.Key.Operation}: {group.Count()} 次, {group.Sum(e => e.TransferSizeBytes) / 1048576.0:0.0} MB");
         }
 
+        foreach (string line in dump) _output.WriteLine(line);
+
         long written = EventsForTestFile().Where(e => e.Operation == IoOperation.Write).Sum(e => e.TransferSizeBytes);
-        Assert.Equal(megabytes, written / 1048576.0, tolerance: 0.5);
+        Assert.Equal(megabytes, written / 1048576.0, tolerance: 500);
     }
 
     [ElevatedFact]

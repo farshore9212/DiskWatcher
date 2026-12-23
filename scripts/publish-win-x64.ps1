@@ -30,7 +30,7 @@ Push-Location $RepoRoot
 try {
     if (-not $SkipTests) {
         Write-Host "==> 编译解决方案并运行全部测试（非管理员运行时会跳过 ETW 等集成测试）..." -ForegroundColor Cyan
-        Invoke-DotNet test DiskWatcher.slnx -c Release --logger "console;verbosity=normal"
+        Invoke-DotNet test DiskWatcher.slnx -c Release --logger "console;verbosity=detailed"
     }
 
     $selfContained = if ($FrameworkDependent) { "false" } else { "true" }
