@@ -159,7 +159,7 @@ public sealed class ThroughputChartControl : FrameworkElement
             e.NewValue is IReadOnlyList<ThroughputPoint> { Count: > 1 } after &&
             after[^1].TimestampUtc > before[^1].TimestampUtc;
 
-        if (hasNewSample && chart.IsVisible && Motion.IsEnabled)
+        if (hasNewSample && chart.IsVisible && Motion.IsContinuousEnabled)
         {
             var animation = Motion.CreateAnimation(0, 1, TransitionMilliseconds);
             Timeline.SetDesiredFrameRate(animation, 30);
