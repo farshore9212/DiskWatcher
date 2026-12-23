@@ -49,14 +49,9 @@ try {
   Click "暂停监控"; Start-Sleep -Seconds 1; Shot "1-paused"
   Start-Sleep -Seconds 6
   Click "开始监控"; Start-Sleep -Seconds 9
-  $legend = Find "对数刻度"; $lr=$legend.Current.BoundingRectangle
-  Mouse ($lr.X-60) ($lr.Y+75) ""; Start-Sleep -Milliseconds 600; Shot "2-chart-hover-with-gap"
-  Click "历史活动日志"; Start-Sleep -Seconds 2
-  $t = Find "关联线索"; $tr=$t.Current.BoundingRectangle
-  Mouse ($tr.X-300) ($tr.Y+120) "right"; Start-Sleep -Seconds 4; Shot "3-log-context-menu"
-  [System.Windows.Forms.SendKeys]::SendWait("{ESC}"); Click "活跃应用与服务"
-  $t = Find "PID"; $tr=$t.Current.BoundingRectangle
-  Mouse ($tr.X-150) ($tr.Y+45) "left"; Start-Sleep -Milliseconds 600; Shot "4-selected"
-  Click "详情与命令行"; Start-Sleep -Seconds 2; Shot "5-details"
+  $old = Start-Process (Resolve-Path $ExePath).Path -PassThru; $old.WaitForExit()
+  Mouse 1760 250 ""; Start-Sleep -Milliseconds 700; Shot "6-hover-blank-above-line"
+  Mouse 1560 250 ""; Start-Sleep -Milliseconds 700; Shot "7-hover-in-gap"
+  Mouse 1330 340 ""; Start-Sleep -Milliseconds 700; Shot "8-hover-old-segment"
 } finally { if (-not $app.HasExited) { $app.Kill() }; Stop-Job $load; Remove-Job $load -Force }
 exit 0
