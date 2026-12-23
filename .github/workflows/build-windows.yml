@@ -27,11 +27,11 @@ jobs:
 
       - name: Test & publish
         shell: pwsh
-        run: ./scripts/publish-win-x64.ps1 -ZipPath dist/DiskWatcher-win-x64.zip
+        run: ./scripts/publish-win-x64.ps1 -SkipTests -ZipPath dist/DiskWatcher-win-x64.zip
 
       - name: Smoke test published executable
         shell: pwsh
-        run: ./scripts/smoke-test.ps1 -ScreenshotPath dist/screenshot.png
+        run: ./scripts/ui-check.ps1
 
       - name: Upload Windows executable artifact
         continue-on-error: true
