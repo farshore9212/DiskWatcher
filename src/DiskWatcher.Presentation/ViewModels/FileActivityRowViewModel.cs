@@ -1,7 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using DiskWatcher.Core.Models;
 
-namespace DiskWatcher.App.ViewModels;
+namespace DiskWatcher.Presentation.ViewModels;
 
 /// <summary>
 /// 文件读写明细表的原地增量更新行模型，保证 1 秒刷新时选中项、滚动位置和右键菜单不闪断。

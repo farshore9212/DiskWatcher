@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+using DiskWatcher.Core.Collections;
 using DiskWatcher.Core.Filtering;
 using DiskWatcher.Core.Models;
 
@@ -8,13 +10,14 @@ namespace DiskWatcher.Core.Aggregation;
 /// - 采用可配置多周期滑动平均窗口（默认 2 秒）平滑 ETW 批处理刷新导致的锯齿抖动；
 /// - 按 (PID, ProcessStartTimeTicks, ServiceName) 独立聚合，既拆分共享 svchost 服务，又防 PID 复用串行；
 /// - 内置进程与文件条目有界淘汰上限，防止长时运行内存无限增长；
-/// - 自动维护近期非 System 进程的文件访问线索，为 System (PID 4) 缓存刷写提供关联写入方提示。
+/// - 分别记录近期写入与读取各文件的非 System 进程，为 System (PID 4) 缓存刷写提供关联进程线索（写入方优先）。
 /// </summary>
 public sealed class IoMetricsAggregator
 {
     private const int MaxFilesPerProcess = 150;
     private const int TopFilesPerSnapshot = 25;
     private const int MaxRecentFileOwners = 4096;
+    private static readonly TimeSpan FileOwnerHintWindow = TimeSpan.FromMinutes(10);
 
     private readonly record struct WindowBucket(
         double DurationSeconds,
@@ -35,6 +38,15 @@ public sealed class IoMetricsAggregator
         public long WriteOps;
         public DateTimeOffset LastActiveUtc;
         public string? AttributedOwnerHint;
+    }
+
+    /// <summary>最近写入与读取某个文件的进程；分开保存，避免只读扫描覆盖真正的写入方。</summary>
+    private sealed class PathOwners
+    {
+        public ProcessIdentity? Writer;
+        public DateTimeOffset WriterSeenUtc;
+        public ProcessIdentity? Reader;
+        public DateTimeOffset ReaderSeenUtc;
     }
 
     private sealed class ProcessAccumulator
@@ -62,6 +74,16 @@ public sealed class IoMetricsAggregator
             Identity = identity;
             RecentBuckets = new Queue<WindowBucket>(windowSlots);
         }
+
+        public void ResetPending()
+        {
+            PendingReadBytes = 0;
+            PendingWriteBytes = 0;
+            PendingReadOps = 0;
+            PendingWriteOps = 0;
+            PendingLatencySumMs = 0;
+            PendingLatencySamples = 0;
+        }
     }
 
     private sealed class SidebarAccumulator
@@ -83,7 +105,7 @@ public sealed class IoMetricsAggregator
     private readonly Dictionary<ProcessKey, ProcessAccumulator> _processes = new();
     private readonly Dictionary<int, SidebarAccumulator> _diskCounters = new();
     private readonly Dictionary<string, SidebarAccumulator> _volumeCounters = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, (string OwnerHint, DateTimeOffset LastSeenUtc)> _recentFileOwners = new(StringComparer.OrdinalIgnoreCase);
+    private readonly GenerationalCache<string, PathOwners> _recentFileOwners = new(MaxRecentFileOwners, StringComparer.OrdinalIgnoreCase);
     private readonly Queue<ThroughputPoint> _history;
 
     private DateTimeOffset? _lastSnapshotUtc;
@@ -130,12 +152,12 @@ public sealed class IoMetricsAggregator
                 else diskCounter.PendingWriteBytes += bytes;
             }
 
-            if (!string.IsNullOrWhiteSpace(match.ResolvedDriveLetter))
+            if (match.VolumeKey is { } volumeKey)
             {
-                if (!_volumeCounters.TryGetValue(match.ResolvedDriveLetter, out var volCounter))
+                if (!_volumeCounters.TryGetValue(volumeKey, out var volCounter))
                 {
                     volCounter = new SidebarAccumulator(_smoothingWindowSlots);
-                    _volumeCounters[match.ResolvedDriveLetter] = volCounter;
+                    _volumeCounters[volumeKey] = volCounter;
                 }
 
                 if (operation == IoOperation.Read) volCounter.PendingReadBytes += bytes;
@@ -147,11 +169,13 @@ public sealed class IoMetricsAggregator
     /// <summary>
     /// 记录一条命中当前监控目标的 I/O 事件及其归属的进程/服务身份。
     /// </summary>
-    public void RecordMatchedEvent(
+    /// <param name="ownerHint">ETW 层按 FileKey 找到的关联进程；会与按路径找到的线索比较，取更可信者。</param>
+    /// <returns>System (PID 4) I/O 最终采用的关联进程文案；没有线索时为 null。</returns>
+    public string? RecordMatchedEvent(
         in DiskIoEvent ioEvent,
         in DiskMatchResult match,
         ProcessIdentity identity,
-        string? explicitOwnerHint = null)
+        FileOwnerHint? ownerHint = null)
     {
         ArgumentNullException.ThrowIfNull(identity);
 
@@ -172,28 +196,29 @@ public sealed class IoMetricsAggregator
             }
 
             // 记录非 System 进程对具体文件的访问，供后续 System (PID 4) 缓存刷写反查归属
-            string? resolvedOwnerHint = explicitOwnerHint;
             if (!string.IsNullOrWhiteSpace(match.DisplayPath) && !match.DisplayPath.Contains('<'))
             {
                 if (identity.ProcessId > 4)
                 {
-                    RecordFileOwnerLocked(match.DisplayPath, $"{identity.DisplayName} (PID {identity.ProcessId})", ioEvent.TimestampUtc);
+                    RecordFileOwnerLocked(match.DisplayPath, identity, ioEvent.Operation, ioEvent.TimestampUtc);
                 }
-                else if (identity.ProcessId == 4 && string.IsNullOrWhiteSpace(resolvedOwnerHint))
+                else if (identity.ProcessId == 4)
                 {
-                    if (_recentFileOwners.TryGetValue(match.DisplayPath, out var recentOwner) &&
-                        (ioEvent.TimestampUtc - recentOwner.LastSeenUtc) <= TimeSpan.FromMinutes(10))
-                    {
-                        resolvedOwnerHint = recentOwner.OwnerHint;
-                    }
+                    var pathHint = FindFileOwnerLocked(match.DisplayPath, ioEvent.Operation, ioEvent.TimestampUtc);
+                    ownerHint = FileOwnerHint.Choose(ioEvent.Operation, ownerHint, pathHint);
                 }
             }
 
+            string? resolvedOwnerHint = ownerHint?.Format(ioEvent.Operation);
+
             if (!_processes.TryGetValue(key, out var acc))
             {
-                EvictStaleProcessIfNeededLocked();
-                acc = new ProcessAccumulator(identity, _smoothingWindowSlots);
-                _processes[key] = acc;
+                if (!TryAdoptUnresolvedServiceRowLocked(key, identity, out acc))
+                {
+                    EvictStaleProcessIfNeededLocked();
+                    acc = new ProcessAccumulator(identity, _smoothingWindowSlots);
+                    _processes[key] = acc;
+                }
             }
             else if (ShouldUpgradeIdentity(acc.Identity, identity))
             {
@@ -230,6 +255,54 @@ public sealed class IoMetricsAggregator
             {
                 acc.LastFilePath = match.DisplayPath;
                 RecordFileLocked(acc, match.DisplayPath, ioEvent.Operation, bytes, ioEvent.TimestampUtc, resolvedOwnerHint);
+            }
+
+            return resolvedOwnerHint;
+        }
+    }
+
+    /// <summary>
+    /// 以给定时刻作为新一段连续测量的起点。首次启动或暂停后恢复时调用，避免把暂停时长计入速率分母；累计值与历史曲线保留。
+    /// </summary>
+    public void BeginMeasurement(DateTimeOffset nowUtc)
+    {
+        lock (_sync)
+        {
+            _lastSnapshotUtc = nowUtc;
+
+            foreach (var acc in _processes.Values)
+            {
+                acc.ResetPending();
+                acc.RecentBuckets.Clear();
+            }
+
+            ResetSidebarWindow(_diskCounters.Values);
+            ResetSidebarWindow(_volumeCounters.Values);
+        }
+
+        static void ResetSidebarWindow(IEnumerable<SidebarAccumulator> counters)
+        {
+            foreach (var counter in counters)
+            {
+                counter.PendingReadBytes = 0;
+                counter.PendingWriteBytes = 0;
+                counter.RecentBuckets.Clear();
+            }
+        }
+    }
+
+    /// <summary>后台读取到文件描述后，补全已在列表中的进程身份。</summary>
+    public void ApplyFileDescription(string executablePath, string fileDescription)
+    {
+        lock (_sync)
+        {
+            foreach (var acc in _processes.Values)
+            {
+                if (string.IsNullOrWhiteSpace(acc.Identity.FileDescription) &&
+                    string.Equals(acc.Identity.ExecutablePath, executablePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    acc.Identity = acc.Identity with { FileDescription = fileDescription };
+                }
             }
         }
     }
@@ -271,12 +344,7 @@ public sealed class IoMetricsAggregator
                 }
                 acc.RecentBuckets.Enqueue(bucket);
 
-                acc.PendingReadBytes = 0;
-                acc.PendingWriteBytes = 0;
-                acc.PendingReadOps = 0;
-                acc.PendingWriteOps = 0;
-                acc.PendingLatencySumMs = 0;
-                acc.PendingLatencySamples = 0;
+                acc.ResetPending();
 
                 double windowDuration = 0;
                 long windowReadBytes = 0;
@@ -479,14 +547,70 @@ public sealed class IoMetricsAggregator
         }
     }
 
-    private void RecordFileOwnerLocked(string filePath, string ownerHint, DateTimeOffset timestampUtc)
+    /// <summary>
+    /// 刚启动的服务在服务目录刷新前会先被记为普通应用；一旦识别出服务名，就把原有行并入服务行，避免同一进程分裂成两行。
+    /// 共享宿主除外：其未识别线程本就需要单独成行。
+    /// </summary>
+    private bool TryAdoptUnresolvedServiceRowLocked(
+        ProcessKey serviceKey,
+        ProcessIdentity identity,
+        [NotNullWhen(true)] out ProcessAccumulator? accumulator)
     {
-        if (_recentFileOwners.Count >= MaxRecentFileOwners && !_recentFileOwners.ContainsKey(filePath))
+        accumulator = null;
+        if (string.IsNullOrEmpty(serviceKey.ServiceKey) || identity.IsSharedServiceHost || identity.ProcessStartTimeTicks == 0)
         {
-            _recentFileOwners.Clear();
+            return false;
         }
 
-        _recentFileOwners[filePath] = (ownerHint, timestampUtc);
+        var unresolvedKey = new ProcessKey(identity.ProcessId, null, identity.ProcessStartTimeTicks);
+        if (!_processes.TryGetValue(unresolvedKey, out var unresolved) ||
+            unresolved.Identity.Category == ProcessCategory.WindowsService)
+        {
+            return false;
+        }
+
+        _processes.Remove(unresolvedKey);
+        unresolved.Identity = identity;
+        _processes[serviceKey] = unresolved;
+        accumulator = unresolved;
+        return true;
+    }
+
+    private void RecordFileOwnerLocked(string filePath, ProcessIdentity owner, IoOperation operation, DateTimeOffset timestampUtc)
+    {
+        if (!_recentFileOwners.TryGetValue(filePath, out var owners))
+        {
+            owners = new PathOwners();
+            _recentFileOwners.Set(filePath, owners);
+        }
+
+        if (operation == IoOperation.Write)
+        {
+            owners.Writer = owner;
+            owners.WriterSeenUtc = timestampUtc;
+        }
+        else
+        {
+            owners.Reader = owner;
+            owners.ReaderSeenUtc = timestampUtc;
+        }
+    }
+
+    private FileOwnerHint? FindFileOwnerLocked(string filePath, IoOperation operation, DateTimeOffset timestampUtc)
+    {
+        if (!_recentFileOwners.TryGetValue(filePath, out var owners))
+        {
+            return null;
+        }
+
+        FileOwnerHint? writer = owners.Writer is not null && timestampUtc - owners.WriterSeenUtc <= FileOwnerHintWindow
+            ? new FileOwnerHint(owners.Writer, FileAccessRole.Writer)
+            : null;
+        FileOwnerHint? reader = owners.Reader is not null && timestampUtc - owners.ReaderSeenUtc <= FileOwnerHintWindow
+            ? new FileOwnerHint(owners.Reader, FileAccessRole.Reader)
+            : null;
+
+        return FileOwnerHint.Choose(operation, writer, reader);
     }
 
     private static void RecordFileLocked(
@@ -552,8 +676,9 @@ public sealed class IoMetricsAggregator
             return true;
         if (string.IsNullOrWhiteSpace(existing.ServiceDisplayName) && !string.IsNullOrWhiteSpace(incoming.ServiceDisplayName))
             return true;
-        if (existing.ProcessStartTimeTicks == 0 && incoming.ProcessStartTimeTicks != 0)
+        if (string.IsNullOrWhiteSpace(existing.FileDescription) && !string.IsNullOrWhiteSpace(incoming.FileDescription))
             return true;
-        return false;
+        // 宿主承载的服务可能随时增减，必须及时更新，否则“禁止终止共享宿主”会依据过期信息判断
+        return !string.Equals(existing.SharedHostServices, incoming.SharedHostServices, StringComparison.Ordinal);
     }
 }

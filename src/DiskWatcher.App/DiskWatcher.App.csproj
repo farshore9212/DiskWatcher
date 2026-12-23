@@ -7,8 +7,17 @@
     <AssemblyName>DiskWatcher</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\DiskWatcher.ico</ApplicationIcon>
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  </PropertyGroup>
+
+  <!-- 仅在 dotnet publish -p:PublishSingleFile=true 时生效；统一放在这里，避免脚本与 CI 各写一份 -->
+  <PropertyGroup>
+    <!--
+      WPF 原生 DLL 与 exe 并排放置，而不是打包进 exe：打包后运行时会先把它们解压到用户可写的 %TEMP%\.net 再加载，
+      而本程序以管理员身份运行，普通权限的恶意程序只要替换那里的 DLL 就能提权。
+    -->
+    <IncludeNativeLibrariesForSelfExtract>false</IncludeNativeLibrariesForSelfExtract>
+    <!-- 单文件压缩只支持自包含发布 -->
+    <EnableCompressionInSingleFile Condition="'$(SelfContained)' == 'true'">true</EnableCompressionInSingleFile>
   </PropertyGroup>
 
   <ItemGroup>
@@ -17,10 +26,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\DiskWatcher.Core\DiskWatcher.Core.csproj" />
+    <ProjectReference Include="..\DiskWatcher.Presentation\DiskWatcher.Presentation.csproj" />
     <ProjectReference Include="..\DiskWatcher.Windows\DiskWatcher.Windows.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
   </ItemGroup>
 </Project>

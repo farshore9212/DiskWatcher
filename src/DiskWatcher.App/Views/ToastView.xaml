@@ -1,0 +1,25 @@
+<UserControl x:Class="DiskWatcher.App.Views.ToastView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Visibility="Collapsed"
+             Focusable="False">
+    <Border MaxWidth="560"
+            Padding="14,10"
+            CornerRadius="8"
+            Background="{DynamicResource ChartSurfaceBrush}"
+            BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+            BorderThickness="1">
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="20" ShadowDepth="4" Direction="270" Opacity="0.18" />
+        </Border.Effect>
+        <DockPanel>
+            <TextBlock x:Name="Icon"
+                       Style="{StaticResource GlyphText}"
+                       Margin="0,1,10,0"
+                       VerticalAlignment="Top" />
+            <TextBlock x:Name="MessageText"
+                       TextWrapping="Wrap"
+                       AutomationProperties.LiveSetting="Polite" />
+        </DockPanel>
+    </Border>
+</UserControl>

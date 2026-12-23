@@ -2,7 +2,7 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using DiskWatcher.Core.Models;
 
-namespace DiskWatcher.App.ViewModels;
+namespace DiskWatcher.Presentation.ViewModels;
 
 /// <summary>
 /// 主监控表格中的单行（应用 / Windows 服务 / 系统内核）：
@@ -77,26 +77,31 @@ public sealed partial class ProcessRowViewModel : ObservableObject
     public string? FileDescription => Identity.FileDescription;
     public bool IsCriticalSystemProcess => Identity.IsCriticalSystemProcess;
 
-    public bool CanTerminateProcess => ProcessId > 4 && !IsCriticalSystemProcess && ProcessId != Environment.ProcessId;
+    public string? SharedHostServices => Identity.SharedHostServices;
+
+    public bool CanTerminateProcess => Identity.CanBeTerminated && ProcessId != Environment.ProcessId;
     public bool CanControlService => Category == ProcessCategory.WindowsService && !string.IsNullOrWhiteSpace(ServiceName);
     public bool HasExecutablePath => !string.IsNullOrWhiteSpace(ExecutablePath);
     public bool HasPrimaryFilePath => !string.IsNullOrWhiteSpace(PrimaryFilePath) && !PrimaryFilePath.Contains('<');
 
+    /// <summary>名称旁的补充说明；没有比名称更多的信息时为空。</summary>
     public string HostSubtitle
     {
         get
         {
             if (Category == ProcessCategory.WindowsService)
             {
-                return $"宿主进程：{ProcessName} (PID {ProcessId})";
+                return Identity.IsSharedServiceHost
+                    ? $"{ProcessName}（多服务共享）"
+                    : ProcessName;
             }
 
             if (ProcessId == 4 && !string.IsNullOrWhiteSpace(PrimaryFileOwnerHint))
             {
-                return $"关联写入：{PrimaryFileOwnerHint}";
+                return $"关联：{PrimaryFileOwnerHint}";
             }
 
-            return !string.IsNullOrWhiteSpace(FileDescription) ? FileDescription! : ProcessName;
+            return FileDescription ?? string.Empty;
         }
     }
 
@@ -127,6 +132,7 @@ public sealed partial class ProcessRowViewModel : ObservableObject
             OnPropertyChanged(nameof(CommandLine));
             OnPropertyChanged(nameof(FileDescription));
             OnPropertyChanged(nameof(IsCriticalSystemProcess));
+            OnPropertyChanged(nameof(SharedHostServices));
             OnPropertyChanged(nameof(CanTerminateProcess));
             OnPropertyChanged(nameof(CanControlService));
             OnPropertyChanged(nameof(HasExecutablePath));

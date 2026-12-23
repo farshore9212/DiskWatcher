@@ -2,9 +2,12 @@
   <Folder Name="/src/">
     <Project Path="src/DiskWatcher.Core/DiskWatcher.Core.csproj" />
     <Project Path="src/DiskWatcher.Windows/DiskWatcher.Windows.csproj" />
+    <Project Path="src/DiskWatcher.Presentation/DiskWatcher.Presentation.csproj" />
     <Project Path="src/DiskWatcher.App/DiskWatcher.App.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/DiskWatcher.Core.Tests/DiskWatcher.Core.Tests.csproj" />
+    <Project Path="tests/DiskWatcher.Presentation.Tests/DiskWatcher.Presentation.Tests.csproj" />
+    <Project Path="tests/DiskWatcher.Windows.Tests/DiskWatcher.Windows.Tests.csproj" />
   </Folder>
 </Solution>

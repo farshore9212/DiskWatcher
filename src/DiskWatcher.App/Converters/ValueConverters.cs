@@ -1,250 +1,149 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Data;
-using System.Windows.Media;
 using DiskWatcher.Core.Diagnostics;
 using DiskWatcher.Core.Formatting;
 using DiskWatcher.Core.Models;
 
 namespace DiskWatcher.App.Converters;
 
-public sealed class BytesPerSecConverter : IValueConverter
+/// <summary>只用于显示、不支持反向转换的转换器基类。</summary>
+public abstract class DisplayConverter : IValueConverter
 {
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+    public abstract object Convert(object? value, Type targetType, object? parameter, CultureInfo culture);
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) => Binding.DoNothing;
+}
+
+public sealed class BytesPerSecConverter : DisplayConverter
+{
+    /// <summary>数值为 0 时的替代文字；未设置则照常显示“0 B/s”。</summary>
+    public string? ZeroText { get; set; }
+
+    public override object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        double rate = value is double d ? d : 0;
+        return rate <= 0 && ZeroText is not null ? ZeroText : ByteRateFormatter.FormatBytesPerSec(rate);
+    }
+}
+
+public sealed class BytesSizeConverter : DisplayConverter
+{
+    public string? ZeroText { get; set; }
+
+    public override object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        long bytes = value is long l ? l : 0;
+        return bytes <= 0 && ZeroText is not null ? ZeroText : ByteRateFormatter.FormatBytes(bytes);
+    }
+}
+
+public sealed class IopsConverter : DisplayConverter
+{
+    public string? ZeroText { get; set; }
+
+    public override object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        double iops = value is double d ? d : 0;
+        return iops <= 0 && ZeroText is not null ? ZeroText : ByteRateFormatter.FormatIops(iops);
+    }
+}
+
+public sealed class CountConverter : DisplayConverter
+{
+    public override object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is long and > 0 ? ((long)value).ToString("N0", culture) : "–";
+}
+
+public sealed class LatencyConverter : DisplayConverter
+{
+    public override object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is double and > 0 ? ByteRateFormatter.FormatLatency((double)value) : "–";
+}
+
+public sealed class LocalTimeConverter : DisplayConverter
+{
+    public override object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is DateTimeOffset time
+            ? time.ToLocalTime().ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture)
+            : "–";
+}
+
+public sealed class PathPartConverter : DisplayConverter
+{
+    public bool UseDirectory { get; set; }
+
+    public override object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        UseDirectory ? PathDisplay.GetDirectory(value as string) : PathDisplay.GetName(value as string);
+}
+
+public sealed class OperationLabelConverter : DisplayConverter
+{
+    public override object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is IoOperation.Write ? "写入" : "读取";
+}
+
+public sealed class IoSourceLabelConverter : DisplayConverter
+{
+    public override object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is IoEventSource.LogicalFile ? "文件" : "硬盘";
+}
+
+public sealed class DiagnosticSeverityLabelConverter : DisplayConverter
+{
+    public override object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
         value switch
         {
-            double d => ByteRateFormatter.FormatBytesPerSec(d),
-            long l => ByteRateFormatter.FormatBytesPerSec(l),
-            _ => "0 B/s"
+            DiagnosticSeverity.Error => "错误",
+            DiagnosticSeverity.Warning => "警告",
+            _ => "信息"
         };
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        Binding.DoNothing;
 }
 
-public sealed class BytesSizeConverter : IValueConverter
+/// <summary>值“存在”（true、非空字符串、非 null）时可见；IsInverted 则相反。</summary>
+public sealed class VisibilityConverter : DisplayConverter
 {
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        value switch
+    public bool IsInverted { get; set; }
+
+    public override object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        bool isPresent = value switch
         {
-            long l => ByteRateFormatter.FormatBytes(l),
-            double d => ByteRateFormatter.FormatBytes((long)d),
-            _ => "0 B"
+            bool flag => flag,
+            string text => !string.IsNullOrWhiteSpace(text),
+            _ => value is not null
         };
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        Binding.DoNothing;
-}
-
-public sealed class IopsConverter : IValueConverter
-{
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        value is double d ? ByteRateFormatter.FormatIops(d) : "0";
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        Binding.DoNothing;
-}
-
-public sealed class LatencyConverter : IValueConverter
-{
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        value is double d ? ByteRateFormatter.FormatLatency(d) : "-";
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        Binding.DoNothing;
-}
-
-public sealed class CategoryBadgeBrushConverter : IValueConverter
-{
-    private static readonly SolidColorBrush AppBrush = Freeze(Color.FromRgb(0x00, 0x78, 0xD4));
-    private static readonly SolidColorBrush ServiceBrush = Freeze(Color.FromRgb(0x7A, 0x3E, 0xC8));
-    private static readonly SolidColorBrush SystemBrush = Freeze(Color.FromRgb(0x5F, 0x6B, 0x7A));
-
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        value is ProcessCategory category
-            ? category switch
-            {
-                ProcessCategory.WindowsService => ServiceBrush,
-                ProcessCategory.SystemKernel => SystemBrush,
-                _ => AppBrush
-            }
-            : AppBrush;
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        Binding.DoNothing;
-
-    private static SolidColorBrush Freeze(Color c)
-    {
-        var b = new SolidColorBrush(c);
-        b.Freeze();
-        return b;
+        return isPresent != IsInverted ? Visibility.Visible : Visibility.Collapsed;
     }
 }
 
-public sealed class OperationBrushConverter : IValueConverter
+public sealed class HasValueConverter : DisplayConverter
 {
-    private static readonly SolidColorBrush ReadBrush = Freeze(Color.FromRgb(0x00, 0x78, 0xD4));
-    private static readonly SolidColorBrush WriteBrush = Freeze(Color.FromRgb(0xD9, 0x6B, 0x16));
-
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        value is IoOperation op && op == IoOperation.Write ? WriteBrush : ReadBrush;
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        Binding.DoNothing;
-
-    private static SolidColorBrush Freeze(Color c)
-    {
-        var b = new SolidColorBrush(c);
-        b.Freeze();
-        return b;
-    }
+    public override object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        !string.IsNullOrWhiteSpace(value as string);
 }
 
-public sealed class OperationLabelConverter : IValueConverter
-{
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        value is IoOperation op && op == IoOperation.Write ? "写入" : "读取";
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        Binding.DoNothing;
-}
-
-public sealed class IoSourceLabelConverter : IValueConverter
-{
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        value is IoEventSource src && src == IoEventSource.LogicalFile ? "缓存/逻辑" : "物理盘";
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        Binding.DoNothing;
-}
-
-public sealed class DiagnosticSeverityBrushConverter : IValueConverter
-{
-    private static readonly SolidColorBrush InfoBrush = Freeze(Color.FromRgb(0x00, 0x78, 0xD4));
-    private static readonly SolidColorBrush WarningBrush = Freeze(Color.FromRgb(0xCA, 0x50, 0x10));
-    private static readonly SolidColorBrush ErrorBrush = Freeze(Color.FromRgb(0xC4, 0x2B, 0x1C));
-
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        value is DiagnosticSeverity s
-            ? s switch
-            {
-                DiagnosticSeverity.Error => ErrorBrush,
-                DiagnosticSeverity.Warning => WarningBrush,
-                _ => InfoBrush
-            }
-            : InfoBrush;
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        Binding.DoNothing;
-
-    private static SolidColorBrush Freeze(Color c)
-    {
-        var b = new SolidColorBrush(c);
-        b.Freeze();
-        return b;
-    }
-}
-
-public sealed class DiagnosticSeverityLabelConverter : IValueConverter
-{
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        value is DiagnosticSeverity s
-            ? s switch
-            {
-                DiagnosticSeverity.Error => "错误",
-                DiagnosticSeverity.Warning => "警告",
-                _ => "信息"
-            }
-            : "信息";
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        Binding.DoNothing;
-}
-
-public sealed class LocalTimeConverter : IValueConverter
-{
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        value is DateTimeOffset dto
-            ? dto.ToLocalTime().ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture)
-            : "-";
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        Binding.DoNothing;
-}
-
-public sealed class BoolToOpacityConverter : IValueConverter
-{
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        value is bool b && b ? 1.0 : 0.62;
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        Binding.DoNothing;
-}
-
-public sealed class NullToVisibilityConverter : IValueConverter
-{
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
-    {
-        bool invert = string.Equals(parameter as string, "Invert", StringComparison.OrdinalIgnoreCase);
-        bool hasValue = value is string s ? !string.IsNullOrWhiteSpace(s) : value is not null;
-        if (invert) hasValue = !hasValue;
-        return hasValue ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        Binding.DoNothing;
-}
-
-public sealed class BoolToVisibilityConverter : IValueConverter
-{
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
-    {
-        bool invert = string.Equals(parameter as string, "Invert", StringComparison.OrdinalIgnoreCase);
-        bool flag = value is bool b && b;
-        if (invert) flag = !flag;
-        return flag ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        Binding.DoNothing;
-}
-
-public sealed class EnumToIntConverter : IValueConverter
-{
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        value is Enum ? System.Convert.ToInt32(value, CultureInfo.InvariantCulture) : 0;
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
-    {
-        if (value is int index && targetType.IsEnum)
-        {
-            return Enum.ToObject(targetType, index);
-        }
-
-        return Binding.DoNothing;
-    }
-}
-
+/// <summary>单选项与枚举/整数属性的双向绑定：值等于 ConverterParameter 时为选中。</summary>
 public sealed class ValueEqualsConverter : IValueConverter
 {
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        string.Equals(value?.ToString(), parameter?.ToString(), StringComparison.OrdinalIgnoreCase);
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        bool isEqual = string.Equals(value?.ToString(), parameter?.ToString(), StringComparison.OrdinalIgnoreCase);
+        return targetType == typeof(Visibility) ? isEqual ? Visibility.Visible : Visibility.Collapsed : isEqual;
+    }
 
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
-        if (value is bool isChecked && isChecked && parameter is not null)
+        if (value is not true || parameter?.ToString() is not { } text)
         {
-            if (targetType.IsEnum && Enum.TryParse(targetType, parameter.ToString(), ignoreCase: true, out var parsed))
-            {
-                return parsed;
-            }
-
-            if (targetType == typeof(int) && int.TryParse(parameter.ToString(), out int intVal))
-            {
-                return intVal;
-            }
+            return Binding.DoNothing;
         }
 
-        return Binding.DoNothing;
+        if (targetType.IsEnum && Enum.TryParse(targetType, text, ignoreCase: true, out var parsed))
+        {
+            return parsed;
+        }
+
+        return targetType == typeof(int) && int.TryParse(text, CultureInfo.InvariantCulture, out int number) ? number : Binding.DoNothing;
     }
 }

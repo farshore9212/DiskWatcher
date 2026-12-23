@@ -211,4 +211,131 @@ public sealed class IoMetricsAggregatorTests
         Assert.Equal(start.AddSeconds(4), last.History[0].TimestampUtc);
         Assert.Equal(start.AddSeconds(8), last.History[^1].TimestampUtc);
     }
+
+    private static readonly DateTimeOffset T0 = new(2026, 12, 21, 10, 0, 0, TimeSpan.Zero);
+    private static readonly DiskMatchResult SampleMatch = new(true, 1, "D:", @"\Device\HarddiskVolume4", @"D:\data\movie.mp4");
+
+    private static ProcessIdentity Identity(int pid, string? service = null, string? sharedServices = null) => new()
+    {
+        ProcessId = pid,
+        ProcessName = pid == 4 ? "System" : service is null ? $"App{pid}.exe" : "svchost.exe",
+        ProcessStartTimeTicks = pid == 4 ? 0 : pid,
+        Category = pid == 4 ? ProcessCategory.SystemKernel : service is null ? ProcessCategory.Application : ProcessCategory.WindowsService,
+        ServiceName = service,
+        SharedHostServices = sharedServices
+    };
+
+    private static string? Record(IoMetricsAggregator aggregator, ProcessIdentity identity, IoOperation operation, FileOwnerHint? hint = null, long bytes = 4096)
+    {
+        var ev = new DiskIoEvent(T0, 1, 100, bytes, operation, IoEventSource.PhysicalDisk, identity.ProcessId, 1, SampleMatch.DisplayPath, 0.1);
+        return aggregator.RecordMatchedEvent(in ev, in SampleMatch, identity, hint);
+    }
+
+    [Fact]
+    public void SystemWrites_AreAttributedToTheWriter_EvenIfAnotherProcessReadLater()
+    {
+        var aggregator = new IoMetricsAggregator();
+        Record(aggregator, Identity(100), IoOperation.Write);
+        Record(aggregator, Identity(200), IoOperation.Read);
+
+        Assert.Equal("App100.exe (PID 100)", Record(aggregator, Identity(4), IoOperation.Write));
+        Assert.Equal("App200.exe (PID 200)", Record(aggregator, Identity(4), IoOperation.Read));
+    }
+
+    [Fact]
+    public void SystemWrites_WithOnlyAReaderKnown_SaySoExplicitly()
+    {
+        var aggregator = new IoMetricsAggregator();
+        Record(aggregator, Identity(200), IoOperation.Read);
+
+        Assert.Equal("App200.exe (PID 200，仅见读取)", Record(aggregator, Identity(4), IoOperation.Write));
+    }
+
+    [Fact]
+    public void OwnerHints_FromEtwAndPath_AreComparedByReliability()
+    {
+        var aggregator = new IoMetricsAggregator();
+        Record(aggregator, Identity(100), IoOperation.Write);
+
+        // ETW 层只见过读者时，应采用按路径找到的写入方；反之 ETW 层的写入方优先于路径上的读者
+        Assert.Equal("App100.exe (PID 100)", Record(aggregator, Identity(4), IoOperation.Write, new FileOwnerHint(Identity(300), FileAccessRole.Reader)));
+
+        var readerOnly = new IoMetricsAggregator();
+        Record(readerOnly, Identity(200), IoOperation.Read);
+        Assert.Equal("App300.exe (PID 300)", Record(readerOnly, Identity(4), IoOperation.Write, new FileOwnerHint(Identity(300), FileAccessRole.Writer)));
+    }
+
+    [Fact]
+    public void ServiceRecognisedLate_TakesOverTheExistingRow()
+    {
+        var aggregator = new IoMetricsAggregator(smoothingWindowSlots: 1);
+        Record(aggregator, Identity(500), IoOperation.Write, bytes: 1000);
+        Record(aggregator, Identity(500, service: "NewService"), IoOperation.Write, bytes: 500);
+
+        var row = Assert.Single(aggregator.TakeSnapshot(T0.AddSeconds(1)).Processes);
+        Assert.Equal("NewService", row.Identity.ServiceName);
+        Assert.Equal(ProcessCategory.WindowsService, row.Identity.Category);
+        Assert.Equal(1500, row.CumulativeWriteBytes);
+    }
+
+    [Fact]
+    public void SharedHostRows_StaySeparate()
+    {
+        var aggregator = new IoMetricsAggregator(smoothingWindowSlots: 1);
+        Record(aggregator, Identity(500), IoOperation.Write);
+        Record(aggregator, Identity(500, service: "A", sharedServices: "A, B"), IoOperation.Write);
+        Record(aggregator, Identity(500, service: "B", sharedServices: "A, B"), IoOperation.Write);
+
+        Assert.Equal(3, aggregator.TakeSnapshot(T0.AddSeconds(1)).Processes.Count);
+    }
+
+    [Fact]
+    public void HostThatStartsSharing_UpdatesExistingRow_AndBlocksTermination()
+    {
+        var aggregator = new IoMetricsAggregator(smoothingWindowSlots: 1);
+        Record(aggregator, Identity(500, service: "A"), IoOperation.Write);
+        Assert.True(Assert.Single(aggregator.TakeSnapshot(T0.AddSeconds(1)).Processes).Identity.CanBeTerminated);
+
+        Record(aggregator, Identity(500, service: "A", sharedServices: "A, B"), IoOperation.Write);
+        Assert.False(Assert.Single(aggregator.TakeSnapshot(T0.AddSeconds(2)).Processes).Identity.CanBeTerminated);
+    }
+
+    [Theory]
+    [InlineData(100, false, null, true)]
+    [InlineData(100, true, null, false)]
+    [InlineData(100, false, "RpcEptMapper, RpcSs", false)]
+    [InlineData(4, false, null, false)]
+    public void CanBeTerminated_ExcludesCriticalAndSharedHosts(int pid, bool critical, string? sharedServices, bool expected) =>
+        Assert.Equal(expected, (Identity(pid) with { IsCriticalSystemProcess = critical, SharedHostServices = sharedServices }).CanBeTerminated);
+
+    [Fact]
+    public void VolumesWithoutDriveLetter_GetTheirOwnBadge()
+    {
+        var aggregator = new IoMetricsAggregator(smoothingWindowSlots: 1);
+        var volume = new VolumeInfo { DriveLetter = "", NtDevicePath = @"\Device\HarddiskVolume9" };
+        var match = new DiskMatchResult(true, 1, null, volume.NtDevicePath, "磁盘 1 <原始扇区 / 未挂载分区>");
+
+        aggregator.RecordSidebarTraffic(in match, IoOperation.Read, 2048);
+
+        string key = Assert.IsType<string>(MonitorTarget.ForVolume(volume).VolumeKey);
+        Assert.True(aggregator.TakeSnapshot(T0).VolumeBadges[key].ReadBytesPerSec > 0);
+    }
+
+    [Fact]
+    public void BeginMeasurement_KeepsTotalsButRestartsTheRateWindow()
+    {
+        var aggregator = new IoMetricsAggregator(smoothingWindowSlots: 2);
+        aggregator.BeginMeasurement(T0);
+        Record(aggregator, Identity(100), IoOperation.Write, bytes: 1_000_000);
+        aggregator.TakeSnapshot(T0.AddSeconds(1));
+
+        var resumedAt = T0.AddMinutes(10);
+        aggregator.BeginMeasurement(resumedAt);
+        Record(aggregator, Identity(100), IoOperation.Write, bytes: 5_000_000);
+        var snap = aggregator.TakeSnapshot(resumedAt.AddSeconds(1));
+
+        Assert.Equal(5_000_000, snap.TotalWriteBytesPerSec, tolerance: 1);
+        Assert.Equal(6_000_000, snap.SessionCumulativeWriteBytes);
+        Assert.Equal(2, snap.History.Count);
+    }
 }

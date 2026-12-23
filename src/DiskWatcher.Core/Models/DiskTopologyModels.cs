@@ -44,7 +44,7 @@ public sealed record VolumeInfo
     /// <summary>卷总容量（字节）。</summary>
     public long TotalSizeBytes { get; init; }
 
-    /// <summary>卷可用空间（字节）。</summary>
+    /// <summary>卷可用空间（字节）。没有挂载点的卷不会去查询，此值为 0，不代表空间已满。</summary>
     public long FreeSpaceBytes { get; init; }
 
     /// <summary>该卷所映射的物理硬盘区段列表（支持跨区卷/动态卷跨多块物理硬盘）。</summary>
@@ -73,15 +73,19 @@ public sealed record VolumeInfo
     {
         get
         {
-            string anchor = !string.IsNullOrWhiteSpace(PrimaryMountPrefix)
-                ? PrimaryMountPrefix
-                : string.IsNullOrWhiteSpace(NtDevicePath)
-                    ? "未挂载卷"
-                    : NtDevicePath;
+            string label = VolumeLabel;
+            if (!string.IsNullOrWhiteSpace(PrimaryMountPrefix))
+            {
+                return string.IsNullOrWhiteSpace(label) ? PrimaryMountPrefix : $"{PrimaryMountPrefix} ({label})";
+            }
 
-            return string.IsNullOrWhiteSpace(VolumeLabel)
-                ? anchor
-                : $"{anchor} ({VolumeLabel})";
+            // EFI、恢复等隐藏分区通常没有卷标，用设备名区分它们
+            if (string.IsNullOrWhiteSpace(label))
+            {
+                label = NtDevicePath[(NtDevicePath.LastIndexOf('\\') + 1)..];
+            }
+
+            return string.IsNullOrWhiteSpace(label) ? "无盘符" : $"无盘符 ({label})";
         }
     }
 }

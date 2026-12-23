@@ -2,6 +2,8 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading.Channels;
+using DiskWatcher.Core.Collections;
 using DiskWatcher.Core.Diagnostics;
 using DiskWatcher.Core.Interfaces;
 using DiskWatcher.Core.Models;
@@ -12,6 +14,8 @@ namespace DiskWatcher.Windows.Processes;
 /// <summary>
 /// 解析应用进程、Windows 服务与系统内核进程元数据（可执行路径、命令行、进程创建时间、文件描述及安全保护标记）：
 /// - 记录 GetProcessTimes 创建时间以防止 PID 复用导致的数据串行与误杀；
+/// - 短命进程在解析前就已退出时，用 ETW 进程启动事件携带的信息还原其身份；
+/// - 可执行文件的描述在后台读取，绝不让磁盘 I/O 阻塞事件消费线程；
 /// - 为无效线程 ID 建立短 TTL 负缓存，避免频繁失败的 OpenThread 调用；
 /// - 使用 SafeKernelHandle + ArrayPool 安全高效读取命令行（NtQueryInformationProcess = 60，无需 PROCESS_VM_READ）。
 /// </summary>
@@ -20,6 +24,7 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
     private const int MaxCacheEntries = 4096;
     private static readonly TimeSpan ThreadPidCacheTtl = TimeSpan.FromSeconds(2);
 
+    /// <summary>无法打开进程查询 IsProcessCritical 时的兜底名单，同时覆盖未标记为 critical 但终止后会注销会话或黑屏的进程。</summary>
     private static readonly HashSet<string> CriticalSystemProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "System",
@@ -45,12 +50,25 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
         "ntoskrnl.exe"
     };
 
+    /// <summary>同一可执行文件的描述由所有相关进程共享，后台读取完成后自动对它们全部生效。</summary>
+    private sealed class FileDescriptionSlot
+    {
+        private volatile string? _value;
+
+        public string? Value
+        {
+            get => _value;
+            set => _value = value;
+        }
+    }
+
     private sealed record BaseProcessMetadata(
         string ProcessName,
         long ProcessStartTimeTicks,
         string? ExecutablePath,
         string? CommandLine,
-        string? FileDescription,
+        FileDescriptionSlot? Description,
+        bool IsWindowsCoreProcess,
         bool IsCriticalSystemProcess,
         long CachedAtTicks);
 
@@ -59,9 +77,13 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
     private readonly WindowsServiceCatalog _serviceCatalog;
     private readonly IDiagnosticsSink? _diagnostics;
     private readonly ConcurrentDictionary<int, BaseProcessMetadata> _processCache = new();
-    private readonly ConcurrentDictionary<int, string> _etwProcessNames = new();
+    private readonly object _startRecordsLock = new();
+    private readonly GenerationalCache<int, ProcessStartRecord> _startRecords = new(MaxCacheEntries);
     private readonly ConcurrentDictionary<int, CachedThreadPid> _threadPidCache = new();
-    private readonly ConcurrentDictionary<string, string?> _fileDescriptionCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, FileDescriptionSlot> _fileDescriptions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Channel<string> _descriptionRequests = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
+
+    public event Action<string, string>? FileDescriptionResolved;
 
     public WindowsProcessMetadataResolver(
         WindowsServiceCatalog? serviceCatalog = null,
@@ -78,31 +100,25 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
         }
 
         _serviceCatalog = serviceCatalog ?? new WindowsServiceCatalog(diagnostics);
+        _ = Task.Run(LoadFileDescriptionsAsync);
     }
 
-    public void NotifyProcessStarted(int processId, string processName)
+    public void NotifyProcessStarted(ProcessStartRecord process)
     {
-        if (processId <= 0 || string.IsNullOrWhiteSpace(processName))
+        ArgumentNullException.ThrowIfNull(process);
+
+        lock (_startRecordsLock)
         {
-            return;
+            _startRecords.Set(process.ProcessId, process);
         }
 
-        if (_etwProcessNames.Count >= MaxCacheEntries)
-        {
-            _etwProcessNames.Clear();
-        }
-
-        _etwProcessNames[processId] = processName;
         // PID 被系统复用时立即清除旧元数据缓存，保证新进程拿到全新的 ProcessStartTimeTicks
-        _processCache.TryRemove(processId, out _);
+        _processCache.TryRemove(process.ProcessId, out _);
     }
 
     public void NotifyProcessStopped(int processId)
     {
-        if (_processCache.Count > MaxCacheEntries)
-        {
-            _processCache.Clear();
-        }
+        // 队列中可能还有该进程的 I/O 事件尚未处理，因此保留其元数据；PID 被复用或缓存写满时才会移除
     }
 
     public void NotifyThreadStopped(int threadId)
@@ -165,12 +181,13 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
                 ServiceDisplayName = service.DisplayName,
                 ExecutablePath = baseMeta.ExecutablePath,
                 CommandLine = baseMeta.CommandLine,
-                FileDescription = baseMeta.FileDescription,
-                IsCriticalSystemProcess = baseMeta.IsCriticalSystemProcess || service.IsSharedHostFallback
+                FileDescription = baseMeta.Description?.Value,
+                IsCriticalSystemProcess = baseMeta.IsCriticalSystemProcess,
+                SharedHostServices = service.SharedHostServices
             };
         }
 
-        var category = baseMeta.IsCriticalSystemProcess
+        var category = baseMeta.IsWindowsCoreProcess
             ? ProcessCategory.SystemKernel
             : ProcessCategory.Application;
 
@@ -182,7 +199,7 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
             Category = category,
             ExecutablePath = baseMeta.ExecutablePath,
             CommandLine = baseMeta.CommandLine,
-            FileDescription = baseMeta.FileDescription,
+            FileDescription = baseMeta.Description?.Value,
             IsCriticalSystemProcess = baseMeta.IsCriticalSystemProcess
         };
     }
@@ -202,6 +219,7 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
         string? commandLine = null;
         string? processName = null;
         long startTimeTicks = 0;
+        bool isCritical = false;
 
         using (var handle = Kernel32Native.OpenProcess(Kernel32Native.PROCESS_QUERY_LIMITED_INFORMATION, false, processId))
         {
@@ -214,17 +232,31 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
 
                 exePath = QueryProcessImagePath(handle);
                 commandLine = QueryProcessCommandLine(handle);
+                isCritical = Kernel32Native.IsProcessCritical(handle, out bool critical) && critical;
+            }
+        }
+
+        // 进程已退出或拒绝访问时，用 ETW 启动事件补齐缺失的信息
+        if (startTimeTicks == 0 || exePath is null || commandLine is null)
+        {
+            ProcessStartRecord? record;
+            lock (_startRecordsLock)
+            {
+                _startRecords.TryGetValue(processId, out record);
+            }
+
+            if (record is not null)
+            {
+                startTimeTicks = startTimeTicks != 0 ? startTimeTicks : record.StartedAtUtc.ToFileTime();
+                exePath ??= record.ImagePath;
+                commandLine ??= record.CommandLine;
+                processName = record.ImageName;
             }
         }
 
         if (!string.IsNullOrWhiteSpace(exePath))
         {
             processName = Path.GetFileName(exePath);
-        }
-
-        if (string.IsNullOrWhiteSpace(processName) && _etwProcessNames.TryGetValue(processId, out var etwName))
-        {
-            processName = etwName;
         }
 
         if (string.IsNullOrWhiteSpace(processName))
@@ -240,19 +272,16 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
             }
         }
 
-        string? description = !string.IsNullOrWhiteSpace(exePath)
-            ? GetCachedFileDescription(exePath)
-            : null;
-
-        bool isCritical = processId <= 4 || CriticalSystemProcessNames.Contains(processName);
+        bool isWindowsCore = CriticalSystemProcessNames.Contains(processName);
 
         var metadata = new BaseProcessMetadata(
             ProcessName: processName,
             ProcessStartTimeTicks: startTimeTicks,
             ExecutablePath: exePath,
             CommandLine: commandLine,
-            FileDescription: description,
-            IsCriticalSystemProcess: isCritical,
+            Description: string.IsNullOrWhiteSpace(exePath) ? null : GetOrRequestFileDescription(exePath),
+            IsWindowsCoreProcess: isWindowsCore,
+            IsCriticalSystemProcess: isCritical || isWindowsCore,
             CachedAtTicks: Stopwatch.GetTimestamp());
 
         if (_processCache.Count >= MaxCacheEntries)
@@ -263,30 +292,42 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
         return metadata;
     }
 
-    private string? GetCachedFileDescription(string exePath)
+    private FileDescriptionSlot GetOrRequestFileDescription(string exePath)
     {
-        if (_fileDescriptionCache.Count >= MaxCacheEntries && !_fileDescriptionCache.ContainsKey(exePath))
+        if (_fileDescriptions.TryGetValue(exePath, out var slot))
         {
-            _fileDescriptionCache.Clear();
+            return slot;
         }
 
-        return _fileDescriptionCache.GetOrAdd(exePath, static path =>
+        if (_fileDescriptions.Count >= MaxCacheEntries)
+        {
+            _fileDescriptions.Clear();
+        }
+
+        slot = _fileDescriptions.GetOrAdd(exePath, static _ => new FileDescriptionSlot());
+        _descriptionRequests.Writer.TryWrite(exePath);
+        return slot;
+    }
+
+    private async Task LoadFileDescriptionsAsync()
+    {
+        await foreach (string exePath in _descriptionRequests.Reader.ReadAllAsync().ConfigureAwait(false))
         {
             try
             {
-                if (!File.Exists(path))
+                string? description = File.Exists(exePath) ? FileVersionInfo.GetVersionInfo(exePath).FileDescription?.Trim() : null;
+                if (!string.IsNullOrEmpty(description) && _fileDescriptions.TryGetValue(exePath, out var slot))
                 {
-                    return null;
+                    slot.Value = description;
+                    FileDescriptionResolved?.Invoke(exePath, description);
                 }
-
-                var info = FileVersionInfo.GetVersionInfo(path);
-                return string.IsNullOrWhiteSpace(info.FileDescription) ? null : info.FileDescription.Trim();
             }
-            catch
+            catch (Exception ex)
             {
-                return null;
+                // 单个文件无法读取（无权限、已删除等）不影响其余文件
+                _diagnostics?.Log(DiagnosticSeverity.Warning, "Metadata", $"读取文件描述失败 ({exePath})：{ex.Message}");
             }
-        });
+        }
     }
 
     private int TryGetProcessIdFromThreadCached(int threadId)

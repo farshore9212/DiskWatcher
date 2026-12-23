@@ -8,6 +8,12 @@ namespace DiskWatcher.Core.Filtering;
 /// </summary>
 public sealed class NtPathTranslator
 {
+    /// <summary>
+    /// Windows 透明压缩（CompactOS）把文件内容存放在这个备用数据流里。对用户而言被读取的就是文件本身，
+    /// 因此展示时去掉流名；带流名的路径也无法在资源管理器中定位。
+    /// </summary>
+    private const string CompressedDataStream = ":WofCompressedData";
+
     private readonly (string NtPrefix, string MountPrefix, VolumeInfo Volume)[] _ntMappings;
     private readonly (string MountPrefix, VolumeInfo Volume)[] _dosMappings;
 
@@ -59,12 +65,14 @@ public sealed class NtPathTranslator
     public bool TryMatchVolume(string? rawPath, out VolumeInfo? volume, out string translatedPath)
     {
         volume = null;
-        translatedPath = rawPath ?? string.Empty;
-
         if (string.IsNullOrWhiteSpace(rawPath))
         {
+            translatedPath = rawPath ?? string.Empty;
             return false;
         }
+
+        rawPath = RemoveCompressedDataStream(rawPath);
+        translatedPath = rawPath;
 
         // 1. 先检查是否为 NT 设备路径（\Device\HarddiskVolumeX...）
         foreach (var (ntPrefix, mountPrefix, vol) in _ntMappings)
@@ -110,6 +118,9 @@ public sealed class NtPathTranslator
         return false;
     }
 
+    private static string RemoveCompressedDataStream(string path) =>
+        path.EndsWith(CompressedDataStream, StringComparison.OrdinalIgnoreCase) ? path[..^CompressedDataStream.Length] : path;
+
     public string Translate(string? rawPath, string? fallbackMountPrefix = null)
     {
         if (string.IsNullOrWhiteSpace(rawPath))
@@ -117,6 +128,7 @@ public sealed class NtPathTranslator
             return string.Empty;
         }
 
+        rawPath = RemoveCompressedDataStream(rawPath);
         if (TryMatchVolume(rawPath, out _, out var translated))
         {
             return translated;

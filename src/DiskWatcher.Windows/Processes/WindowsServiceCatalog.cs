@@ -6,10 +6,12 @@ using DiskWatcher.Windows.Native;
 
 namespace DiskWatcher.Windows.Processes;
 
+/// <param name="ExactServiceName">发起 I/O 的具体服务名；无法确定是同宿主中的哪个服务时为 null。</param>
+/// <param name="SharedHostServices">宿主进程同时承载多个服务时，以逗号分隔的全部服务名；独占进程时为 null。</param>
 public sealed record ServiceResolution(
     string? ExactServiceName,
     string? DisplayName,
-    bool IsSharedHostFallback);
+    string? SharedHostServices);
 
 /// <summary>
 /// 维护运行中 Windows 服务与 PID 的映射，并在遇到共享 svchost.exe 时通过线程 TEB.SubProcessTag + I_QueryTagInformation 精准还原具体服务：
@@ -21,6 +23,34 @@ public sealed class WindowsServiceCatalog
 {
     public sealed record ServiceEntry(string ServiceName, string DisplayName, int ProcessId);
 
+    /// <summary>
+    /// 某个进程承载的服务。独占进程时 <see cref="Default"/> 就是该服务本身；
+    /// 共享宿主时则是宿主摘要，用于线程已退出或 PPL 拒绝读取内存的情况（不指定单个服务名，以防误停其他服务）。
+    /// </summary>
+    private sealed class ServiceHost
+    {
+        public ServiceEntry[] Services { get; }
+        public string? SharedNames { get; }
+        public ServiceResolution Default { get; }
+
+        public ServiceHost(ServiceEntry[] services)
+        {
+            Services = services;
+            if (services.Length == 1)
+            {
+                Default = new ServiceResolution(services[0].ServiceName, services[0].DisplayName, SharedHostServices: null);
+                return;
+            }
+
+            string[] names = services.Select(s => s.ServiceName).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+            SharedNames = string.Join(", ", names);
+            string summary = names.Length <= 3
+                ? SharedNames
+                : $"{string.Join(", ", names.Take(3))} 等 {names.Length} 个服务";
+            Default = new ServiceResolution(ExactServiceName: null, $"服务宿主 ({summary})", SharedNames);
+        }
+    }
+
     private readonly record struct CachedThreadService(ServiceResolution? Resolution, long CachedAtTicks);
 
     private static readonly TimeSpan ScmRefreshInterval = TimeSpan.FromSeconds(5);
@@ -31,7 +61,7 @@ public sealed class WindowsServiceCatalog
     private readonly ConcurrentDictionary<(int Pid, uint Tag), string> _tagNameCache = new();
     private readonly ConcurrentDictionary<int, CachedThreadService> _threadResolutionCache = new();
 
-    private volatile Dictionary<int, ServiceEntry[]> _servicesByPid = new();
+    private volatile Dictionary<int, ServiceHost> _hostsByPid = new();
     private volatile Dictionary<string, ServiceEntry> _servicesByName = new(StringComparer.OrdinalIgnoreCase);
     private long _lastRefreshTicks;
     private int _backgroundRefreshInFlight;
@@ -47,7 +77,7 @@ public sealed class WindowsServiceCatalog
         lock (_refreshLock)
         {
             var (byPid, byName) = QueryRunningServices();
-            _servicesByPid = byPid;
+            _hostsByPid = byPid;
             _servicesByName = byName;
             Interlocked.Exchange(ref _lastRefreshTicks, Stopwatch.GetTimestamp());
 
@@ -71,6 +101,10 @@ public sealed class WindowsServiceCatalog
         }
     }
 
+    /// <summary>返回最近一次刷新时指定进程承载的全部运行中服务。</summary>
+    public IReadOnlyList<ServiceEntry> GetHostedServices(int processId) =>
+        _hostsByPid.TryGetValue(processId, out var host) ? host.Services : [];
+
     public ServiceResolution? ResolveService(int processId, int threadId)
     {
         if (processId <= 4)
@@ -80,16 +114,15 @@ public sealed class WindowsServiceCatalog
 
         TriggerBackgroundRefreshIfStale();
 
-        var byPid = _servicesByPid;
-        if (!byPid.TryGetValue(processId, out var services) || services.Length == 0)
+        if (!_hostsByPid.TryGetValue(processId, out var host))
         {
             return null;
         }
 
         // Windows 10/11 启用 Svchost Split 后绝大多数服务独占一个 PID，可直接 O(1) 命中
-        if (services.Length == 1)
+        if (host.SharedNames is null)
         {
-            return new ServiceResolution(services[0].ServiceName, services[0].DisplayName, IsSharedHostFallback: false);
+            return host.Default;
         }
 
         // 共享 svchost.exe：先查 1 秒短 TTL 线程服务标签缓存，避免每秒数千次跨进程 ReadProcessMemory
@@ -106,7 +139,7 @@ public sealed class WindowsServiceCatalog
             }
             else
             {
-                ServiceResolution? resolved = ResolveSharedHostThread(processId, threadId);
+                ServiceResolution? resolved = ResolveSharedHostThread(processId, threadId, host.SharedNames);
                 if (_threadResolutionCache.Count >= 4096)
                 {
                     _threadResolutionCache.Clear();
@@ -120,18 +153,10 @@ public sealed class WindowsServiceCatalog
             }
         }
 
-        // 线程已退出或 PPL 拒绝读取内存时，安全回退为共享服务宿主摘要（不指定单个 ServiceName 以防误停其他服务）
-        string summary = services.Length <= 3
-            ? string.Join(", ", services.Select(s => s.ServiceName))
-            : $"{string.Join(", ", services.Take(3).Select(s => s.ServiceName))} 等 {services.Length} 个服务";
-
-        return new ServiceResolution(
-            ExactServiceName: null,
-            DisplayName: $"服务宿主 ({summary})",
-            IsSharedHostFallback: true);
+        return host.Default;
     }
 
-    private ServiceResolution? ResolveSharedHostThread(int processId, int threadId)
+    private ServiceResolution? ResolveSharedHostThread(int processId, int threadId, string sharedNames)
     {
         uint serviceTag = TryReadThreadServiceTag(processId, threadId);
         if (serviceTag == 0)
@@ -149,7 +174,7 @@ public sealed class WindowsServiceCatalog
         string displayName = byName.TryGetValue(resolvedName, out var entry)
             ? entry.DisplayName
             : resolvedName;
-        return new ServiceResolution(resolvedName, displayName, IsSharedHostFallback: false);
+        return new ServiceResolution(resolvedName, displayName, sharedNames);
     }
 
     private void TriggerBackgroundRefreshIfStale()
@@ -251,7 +276,7 @@ public sealed class WindowsServiceCatalog
         return 0;
     }
 
-    private (Dictionary<int, ServiceEntry[]> ByPid, Dictionary<string, ServiceEntry> ByName) QueryRunningServices()
+    private (Dictionary<int, ServiceHost> ByPid, Dictionary<string, ServiceEntry> ByName) QueryRunningServices()
     {
         var byPidBuilder = new Dictionary<int, List<ServiceEntry>>();
         var byName = new Dictionary<string, ServiceEntry>(StringComparer.OrdinalIgnoreCase);
@@ -260,7 +285,7 @@ public sealed class WindowsServiceCatalog
         if (scm.IsInvalid)
         {
             _diagnostics?.Log(DiagnosticSeverity.Warning, "ServiceCatalog", $"OpenSCManagerW 失败 (Win32={Marshal.GetLastWin32Error()})。");
-            return (new Dictionary<int, ServiceEntry[]>(), byName);
+            return (new Dictionary<int, ServiceHost>(), byName);
         }
 
         uint resumeHandle = 0;
@@ -349,10 +374,10 @@ public sealed class WindowsServiceCatalog
             Marshal.FreeHGlobal(buffer);
         }
 
-        var byPid = new Dictionary<int, ServiceEntry[]>(byPidBuilder.Count);
+        var byPid = new Dictionary<int, ServiceHost>(byPidBuilder.Count);
         foreach (var (pid, list) in byPidBuilder)
         {
-            byPid[pid] = list.ToArray();
+            byPid[pid] = new ServiceHost(list.ToArray());
         }
 
         return (byPid, byName);

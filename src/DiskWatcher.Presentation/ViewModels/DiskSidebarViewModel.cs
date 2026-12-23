@@ -3,7 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using DiskWatcher.Core.Formatting;
 using DiskWatcher.Core.Models;
 
-namespace DiskWatcher.App.ViewModels;
+namespace DiskWatcher.Presentation.ViewModels;
 
 /// <summary>
 /// 左侧物理硬盘与逻辑卷导航栏子 ViewModel：负责构建树形列表、保持选中目标不误重置以及更新各盘实时吞吐徽章。
@@ -43,21 +43,21 @@ public sealed partial class DiskSidebarViewModel : ObservableObject
             {
                 Target = MonitorTarget.All(),
                 Title = "全部硬盘",
-                Subtitle = $"共 {disks.Count} 块物理硬盘",
-                BusBadge = "ALL",
+                Subtitle = $"共 {disks.Count} 块",
                 IsVolumeChild = false
             });
 
             foreach (var disk in disks)
             {
                 var diskTarget = MonitorTarget.ForPhysicalDisk(disk);
-                string diskSubtitle = $"{ByteRateFormatter.FormatBytes(disk.SizeBytes)} · {disk.DriveSummary}";
+                string diskSubtitle = $"{disk.BusType} · {ByteRateFormatter.FormatBytes(disk.SizeBytes)}";
                 Targets.Add(new TargetNavItemViewModel
                 {
                     Target = diskTarget,
-                    Title = disk.DisplayTitle,
+                    Title = string.IsNullOrWhiteSpace(disk.Model) ? disk.DisplayTitle : disk.Model,
+                    Description = $"{disk.DisplayTitle} · {disk.DriveSummary}",
                     Subtitle = diskSubtitle,
-                    BusBadge = disk.BusType,
+                    IsRemovable = disk.BusType.Contains("USB", StringComparison.OrdinalIgnoreCase),
                     IsVolumeChild = false
                 });
 
@@ -65,22 +65,19 @@ public sealed partial class DiskSidebarViewModel : ObservableObject
                 {
                     var volTarget = MonitorTarget.ForVolume(vol);
                     string fs = string.IsNullOrWhiteSpace(vol.FileSystem) ? "未知文件系统" : vol.FileSystem;
-                    string volSub = vol.TotalSizeBytes > 0
-                        ? $"{fs} · 可用 {ByteRateFormatter.FormatBytes(vol.FreeSpaceBytes)} / {ByteRateFormatter.FormatBytes(vol.TotalSizeBytes)}"
-                        : fs;
-
-                    string badge = !string.IsNullOrWhiteSpace(vol.DriveLetter)
-                        ? vol.DriveLetter
-                        : !string.IsNullOrWhiteSpace(vol.PrimaryMountPrefix)
-                            ? "MNT"
-                            : "VOL";
+                    string volSub = vol switch
+                    {
+                        { TotalSizeBytes: <= 0 } => fs,
+                        { MountPaths.Count: > 0 } => $"可用 {ByteRateFormatter.FormatBytes(vol.FreeSpaceBytes)}",
+                        _ => $"共 {ByteRateFormatter.FormatBytes(vol.TotalSizeBytes)}"
+                    };
 
                     Targets.Add(new TargetNavItemViewModel
                     {
                         Target = volTarget,
                         Title = vol.DisplayTitle,
                         Subtitle = volSub,
-                        BusBadge = badge,
+                        Description = $"{fs} · 共 {ByteRateFormatter.FormatBytes(vol.TotalSizeBytes)} · {vol.NtDevicePath}",
                         IsVolumeChild = true
                     });
                 }
@@ -125,8 +122,8 @@ public sealed partial class DiskSidebarViewModel : ObservableObject
                     else
                         nav.UpdateTraffic(0, 0);
                     break;
-                case MonitorTargetKind.Volume when !string.IsNullOrWhiteSpace(nav.Target.DriveLetter):
-                    if (snapshot.VolumeBadges.TryGetValue(nav.Target.DriveLetter, out var vBadge))
+                case MonitorTargetKind.Volume when nav.Target.VolumeKey is { } volumeKey:
+                    if (snapshot.VolumeBadges.TryGetValue(volumeKey, out var vBadge))
                         nav.UpdateTraffic(vBadge.ReadBytesPerSec, vBadge.WriteBytesPerSec);
                     else
                         nav.UpdateTraffic(0, 0);

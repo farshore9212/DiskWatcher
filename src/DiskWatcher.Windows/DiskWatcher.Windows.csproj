@@ -11,7 +11,14 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.2" />
+    <!--
+      排除该包的 build 资产：它们只负责把 KernelTraceControl / msdia140 原生 DLL 复制到输出目录，
+      供合并 ETL 文件、解析 PDB 符号等功能使用；本项目的实时私有会话完全由系统自带的 advapi32 提供。
+    -->
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent"
+                      Version="4.0.2"
+                      ExcludeAssets="build;buildTransitive"
+                      PrivateAssets="build;buildTransitive;contentfiles;analyzers" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.16" />
   </ItemGroup>
 </Project>

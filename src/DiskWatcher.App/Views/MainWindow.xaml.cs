@@ -1,11 +1,13 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
-using System.Windows.Media;
 using System.Windows.Threading;
-using DiskWatcher.App.ViewModels;
+using DiskWatcher.App.Infrastructure;
+using DiskWatcher.Presentation;
+using DiskWatcher.Presentation.ViewModels;
 using Microsoft.Win32;
 
 namespace DiskWatcher.App.Views;
@@ -15,74 +17,55 @@ public partial class MainWindow : Window
     private const int WM_DEVICECHANGE = 0x0219;
     private const int DBT_DEVICEARRIVAL = 0x8000;
     private const int DBT_DEVICEREMOVECOMPLETE = 0x8004;
+    private const double DetailMinHeight = 104;
 
     private readonly MainViewModel _viewModel;
     private readonly DispatcherTimer _hotPlugDebounceTimer;
+    private readonly DispatcherTimer _pointerIdleTimer;
+    private readonly Dictionary<string, bool> _columnChoices;
+
+    // 与列表按比例分配高度，窗口缩小时两者一起收缩，不会有一方被裁掉
+    private GridLength _detailHeight = new(1.25, GridUnitType.Star);
     private HwndSource? _hwndSource;
 
     public MainWindow(MainViewModel viewModel)
     {
         InitializeComponent();
+        ThemePalette.Track(this);
         _viewModel = viewModel;
         DataContext = viewModel;
 
-        _hotPlugDebounceTimer = new DispatcherTimer(DispatcherPriority.Background)
-        {
-            Interval = TimeSpan.FromMilliseconds(800)
-        };
-        _hotPlugDebounceTimer.Tick += async (_, _) =>
-        {
-            _hotPlugDebounceTimer.Stop();
-            await _viewModel.RefreshDisksAsync();
-        };
+        _hotPlugDebounceTimer = CreateTimer(TimeSpan.FromMilliseconds(800), async () => await _viewModel.RefreshDisksAsync());
+        _pointerIdleTimer = CreateTimer(TimeSpan.FromSeconds(2.5), () => _viewModel.Processes.IsOrderHeld = false);
 
-        viewModel.ConfirmAction = (title, message) =>
-            MessageBox.Show(this, message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
-
-        viewModel.PickSaveCsvPath = defaultFileName =>
-        {
-            var dialog = new SaveFileDialog
-            {
-                Title = "导出 CSV 报告",
-                Filter = "CSV 文件 (*.csv)|*.csv|所有文件 (*.*)|*.*",
-                FileName = defaultFileName,
-                DefaultExt = ".csv",
-                AddExtension = true
-            };
-            return dialog.ShowDialog(this) == true ? dialog.FileName : null;
-        };
-
-        viewModel.ShowProcessDetails = row =>
-        {
-            var dlg = new ProcessDetailsDialog(row, r => viewModel.OpenExecutableFolderCommand.Execute(r))
-            {
-                Owner = this
-            };
-            dlg.ShowDialog();
-        };
-
+        viewModel.ConfirmAction = request => ConfirmDialog.Ask(this, request);
+        viewModel.PickSaveCsvPath = PickSaveCsvPath;
+        viewModel.ShowProcessDetails = row => new ProcessDetailsDialog(row, viewModel) { Owner = this }.ShowDialog();
         viewModel.ShowDiagnostics = (buffer, etwLost, queueDropped) =>
-        {
-            var dlg = new DiagnosticsDialog(buffer, etwLost, queueDropped)
-            {
-                Owner = this
-            };
-            dlg.ShowDialog();
-        };
+            new DiagnosticsDialog(buffer, etwLost, queueDropped) { Owner = this }.ShowDialog();
+        viewModel.CopyToClipboard = ClipboardHelper.TrySetText;
+        viewModel.ApplyTheme = ThemePalette.Apply;
 
-        viewModel.CopyToClipboard = text =>
-        {
-            try
-            {
-                Clipboard.SetText(text);
-            }
-            catch
-            {
-                // 剪贴板短暂被占用时安全忽略
-            }
-        };
+        var preferences = PreferencesStore.Load();
+        viewModel.ApplyPreferences(preferences);
+        RestorePlacement(preferences.Window);
+        _columnChoices = preferences.Columns?.ToDictionary() ?? [];
+        _ = new ColumnChooser(ProcessesGrid, _columnChoices);
+        _ = new ColumnChooser(LogsGrid, _columnChoices);
 
-        viewModel.ApplyThemeMode = ApplyFluentThemeMode;
+        viewModel.PropertyChanged += OnViewModelPropertyChanged;
+        viewModel.Processes.PropertyChanged += OnProcessesPropertyChanged;
+    }
+
+    private static DispatcherTimer CreateTimer(TimeSpan interval, Action onElapsed)
+    {
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = interval };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            onElapsed();
+        };
+        return timer;
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -92,11 +75,57 @@ public partial class MainWindow : Window
         _hwndSource?.AddHook(WndProc);
     }
 
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        var bounds = RestoreBounds;
+        PreferencesStore.Save(_viewModel.CapturePreferences() with
+        {
+            Columns = _columnChoices.Count > 0 ? _columnChoices : null,
+            Window = bounds.IsEmpty
+                ? null
+                : new WindowPlacement(bounds.Left, bounds.Top, bounds.Width, bounds.Height, WindowState == WindowState.Maximized)
+        });
+    }
+
     protected override void OnClosed(EventArgs e)
     {
         _hotPlugDebounceTimer.Stop();
+        _pointerIdleTimer.Stop();
         _hwndSource?.RemoveHook(WndProc);
         base.OnClosed(e);
+    }
+
+    /// <summary>恢复上次的窗口位置。显示器可能已拔掉或改了分辨率，标题栏必须仍落在屏幕内，否则沿用默认的居中显示。</summary>
+    private void RestorePlacement(WindowPlacement? placement)
+    {
+        if (placement is null)
+        {
+            return;
+        }
+
+        var screen = new Rect(
+            SystemParameters.VirtualScreenLeft,
+            SystemParameters.VirtualScreenTop,
+            SystemParameters.VirtualScreenWidth,
+            SystemParameters.VirtualScreenHeight);
+        double width = Math.Clamp(placement.Width, MinWidth, Math.Max(MinWidth, screen.Width));
+        double height = Math.Clamp(placement.Height, MinHeight, Math.Max(MinHeight, screen.Height));
+        Width = width;
+        Height = height;
+
+        var titleBar = new Rect(placement.Left + width / 4, placement.Top, width / 2, 30);
+        if (screen.Contains(titleBar))
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = placement.Left;
+            Top = placement.Top;
+        }
+
+        if (placement.IsMaximized)
+        {
+            WindowState = WindowState.Maximized;
+        }
     }
 
     /// <summary>
@@ -104,29 +133,160 @@ public partial class MainWindow : Window
     /// </summary>
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == WM_DEVICECHANGE)
+        if (msg == WM_DEVICECHANGE && wParam.ToInt32() is DBT_DEVICEARRIVAL or DBT_DEVICEREMOVECOMPLETE)
         {
-            int eventType = wParam.ToInt32();
-            if (eventType is DBT_DEVICEARRIVAL or DBT_DEVICEREMOVECOMPLETE)
-            {
-                _hotPlugDebounceTimer.Stop();
-                _hotPlugDebounceTimer.Start();
-            }
+            _hotPlugDebounceTimer.Stop();
+            _hotPlugDebounceTimer.Start();
         }
 
         return IntPtr.Zero;
     }
 
-    private void ApplyFluentThemeMode(string modeKey)
+    private string? PickSaveCsvPath(string defaultFileName)
     {
-#pragma warning disable WPF0001
-        Application.Current.ThemeMode = modeKey switch
+        var dialog = new SaveFileDialog
         {
-            "Light" => ThemeMode.Light,
-            "Dark" => ThemeMode.Dark,
-            _ => ThemeMode.System
+            Title = "导出 CSV",
+            Filter = "CSV 文件 (*.csv)|*.csv|所有文件 (*.*)|*.*",
+            FileName = defaultFileName,
+            DefaultExt = ".csv",
+            AddExtension = true
         };
-#pragma warning restore WPF0001
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainViewModel.Notification) && _viewModel.Notification is { } notification)
+        {
+            Toast.Show(notification);
+        }
+        else if (e.PropertyName == nameof(MainViewModel.SelectedTabIndex) && IsLoaded)
+        {
+            // 新标签页的内容在下一次布局后才就位
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => Motion.SlideIn(_viewModel.SelectedTabIndex == 0 ? ProcessesGrid : LogsGrid, offsetY: 6));
+        }
+    }
+
+    // ---------------------------------------------------------------- 键盘
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        base.OnPreviewKeyDown(e);
+        if (e.Handled)
+        {
+            return;
+        }
+
+        if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            Search.Focus();
+            Search.SelectAll();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.F5)
+        {
+            bool isFrozenLog = _viewModel.SelectedTabIndex == 1 && !_viewModel.ActivityLog.IsAutoRefresh;
+            (isFrozenLog ? (ICommand)_viewModel.ActivityLog.RefreshCommand : _viewModel.RefreshDisksCommand).Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>Esc 收起文件明细。放在冒泡阶段，搜索框清空文字等更具体的处理优先。</summary>
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (!e.Handled && e.Key == Key.Escape && _viewModel.Processes.SelectedProcess is not null)
+        {
+            _viewModel.Processes.ClearSelectionCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private void OnProcessesGridPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_viewModel.Processes.SelectedProcess is not { } row)
+        {
+            return;
+        }
+
+        switch (e.Key)
+        {
+            case Key.Enter:
+                _viewModel.OpenDetailsCommand.Execute(row);
+                e.Handled = true;
+                break;
+            case Key.Delete:
+                _viewModel.TerminateProcessCommand.Execute(row);
+                e.Handled = true;
+                break;
+            default:
+                CopyOnCtrlC(e, row.PrimaryFilePath);
+                break;
+        }
+    }
+
+    private void OnFilesGridPreviewKeyDown(object sender, KeyEventArgs e) =>
+        CopyOnCtrlC(e, (FilesGrid.SelectedItem as FileActivityRowViewModel)?.FilePath);
+
+    private void OnLogsGridPreviewKeyDown(object sender, KeyEventArgs e) =>
+        CopyOnCtrlC(e, _viewModel.ActivityLog.SelectedEntry?.FilePath);
+
+    private void CopyOnCtrlC(KeyEventArgs e, string? text)
+    {
+        if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            _viewModel.CopyTextCommand.Execute(text);
+            e.Handled = true;
+        }
+    }
+
+    // ---------------------------------------------------------------- 应用与服务列表
+
+    private void OnProcessesPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ProcessTableViewModel.SelectedProcess))
+        {
+            UpdateDetailPanel(_viewModel.Processes.SelectedProcess);
+        }
+    }
+
+    private void UpdateDetailPanel(ProcessRowViewModel? row)
+    {
+        bool wasOpen = DetailPanel.IsVisible;
+        if (row is null)
+        {
+            if (wasOpen)
+            {
+                _detailHeight = DetailRow.Height;
+            }
+
+            DetailRow.MinHeight = 0;
+            DetailRow.Height = new GridLength(0);
+            DetailPanel.Visibility = DetailSplitter.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        // 只有系统进程代为写盘时才需要推测真正的来源
+        FileOwnerColumn.Visibility = row.ProcessId == 4 ? Visibility.Visible : Visibility.Collapsed;
+        if (wasOpen)
+        {
+            return;
+        }
+
+        DetailRow.MinHeight = DetailMinHeight;
+        DetailRow.Height = _detailHeight;
+        DetailPanel.Visibility = DetailSplitter.Visibility = Visibility.Visible;
+        Motion.SlideIn(DetailPanel, offsetY: 16);
+
+        // 列表变矮后，刚选中的行可能被挤出可视区
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (_viewModel.Processes.SelectedProcess is { } selected)
+            {
+                ProcessesGrid.ScrollIntoView(selected);
+            }
+        });
     }
 
     /// <summary>
@@ -135,55 +295,83 @@ public partial class MainWindow : Window
     private void OnProcessesGridSorting(object sender, DataGridSortingEventArgs e)
     {
         e.Handled = true;
-        if (sender is not DataGrid grid)
-        {
-            return;
-        }
-
         var nextDirection = e.Column.SortDirection == ListSortDirection.Descending
             ? ListSortDirection.Ascending
             : ListSortDirection.Descending;
 
-        foreach (var col in grid.Columns)
+        foreach (var column in ProcessesGrid.Columns)
         {
-            if (!ReferenceEquals(col, e.Column))
-            {
-                col.SortDirection = null;
-            }
+            column.SortDirection = ReferenceEquals(column, e.Column) ? nextDirection : null;
         }
 
-        e.Column.SortDirection = nextDirection;
         _viewModel.Processes.ApplyColumnSort(e.Column.SortMemberPath, nextDirection == ListSortDirection.Descending);
+    }
+
+    /// <summary>鼠标正在列表上移动时冻结行序，停下片刻或离开后恢复，避免目标行在点击前被挤走。</summary>
+    private void OnProcessesGridMouseMove(object sender, MouseEventArgs e)
+    {
+        _viewModel.Processes.IsOrderHeld = true;
+        _pointerIdleTimer.Stop();
+        _pointerIdleTimer.Start();
+    }
+
+    private void OnProcessesGridMouseLeave(object sender, MouseEventArgs e)
+    {
+        if (ProcessesGrid.ContextMenu is { IsOpen: true })
+        {
+            return;
+        }
+
+        _pointerIdleTimer.Stop();
+        _viewModel.Processes.IsOrderHeld = false;
+    }
+
+    private void OnProcessesMenuOpened(object sender, RoutedEventArgs e)
+    {
+        _pointerIdleTimer.Stop();
+        _viewModel.Processes.IsOrderHeld = true;
+    }
+
+    private void OnProcessesMenuClosed(object sender, RoutedEventArgs e) => _pointerIdleTimer.Start();
+
+    private void OnProcessesGridMouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        // 双击列头或空白处不应打开详情
+        if (e.ChangedButton == MouseButton.Left &&
+            (e.OriginalSource as DependencyObject).FindAncestor<DataGridRow>()?.Item is ProcessRowViewModel row)
+        {
+            _viewModel.OpenDetailsCommand.Execute(row);
+        }
     }
 
     /// <summary>
     /// 右键点击表格未选中行时先选中该行，确保右键上下文菜单作用于光标所在行。
     /// </summary>
-    private void OnDataGridPreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    private void OnGridPreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (sender is not DataGrid grid)
-        {
-            return;
-        }
-
-        var dep = e.OriginalSource as DependencyObject;
-        while (dep is not null && dep is not DataGridRow)
-        {
-            dep = VisualTreeHelper.GetParent(dep);
-        }
-
-        if (dep is DataGridRow row)
+        if (sender is DataGrid grid && (e.OriginalSource as DependencyObject).FindAncestor<DataGridRow>() is { } row)
         {
             grid.SelectedItem = row.Item;
             row.Focus();
         }
     }
 
-    private void OnProcessGridMouseDoubleClick(object sender, MouseButtonEventArgs e)
+    // ---------------------------------------------------------------- 其他
+
+    private void OnLogsMenuOpened(object sender, RoutedEventArgs e) => _viewModel.ActivityLog.IsContextMenuOpen = true;
+
+    private void OnLogsMenuClosed(object sender, RoutedEventArgs e) => _viewModel.ActivityLog.IsContextMenuOpen = false;
+
+    private void OnToggleChartClick(object sender, RoutedEventArgs e) => _viewModel.IsChartExpanded = !_viewModel.IsChartExpanded;
+
+    private void OnMoreClick(object sender, RoutedEventArgs e)
     {
-        if (_viewModel.Processes.SelectedProcess is not null)
-        {
-            _viewModel.OpenDetailsCommand.Execute(_viewModel.Processes.SelectedProcess);
-        }
+        // 按钮贴着窗口右缘，菜单与它右对齐才不会伸出窗口之外
+        var menu = MoreButton.ContextMenu!;
+        menu.PlacementTarget = MoreButton;
+        menu.Placement = PlacementMode.Custom;
+        menu.CustomPopupPlacementCallback = static (popup, target, _) =>
+            [new CustomPopupPlacement(new Point(target.Width - popup.Width + 12, target.Height), PopupPrimaryAxis.Horizontal)];
+        menu.IsOpen = true;
     }
 }

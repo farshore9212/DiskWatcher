@@ -17,6 +17,20 @@ public static class ByteRateFormatter
         return $"{FormatBytesCore(bytesPerSec)}/s";
     }
 
+    /// <summary>坐标轴刻度用的简短写法，省去无意义的小数，例如 "25 MB/s"、"2.5 MB/s"。</summary>
+    public static string FormatAxisRate(double bytesPerSec)
+    {
+        double value = Math.Max(0, bytesPerSec);
+        int unitIndex = 0;
+        while (value >= 1024.0 && unitIndex < SizeUnits.Length - 1)
+        {
+            value /= 1024.0;
+            unitIndex++;
+        }
+
+        return $"{value:0.#} {SizeUnits[unitIndex]}/s";
+    }
+
     public static string FormatBytes(long bytes)
     {
         if (bytes <= 0)

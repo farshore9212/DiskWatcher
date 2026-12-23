@@ -11,6 +11,7 @@ public sealed class ActivityLogBuffer
     private readonly ActivityLogEntry[] _ring;
     private int _head;
     private int _count;
+    private long _nextSequence;
 
     public int Capacity => _ring.Length;
 
@@ -41,6 +42,7 @@ public sealed class ActivityLogBuffer
 
         lock (_sync)
         {
+            entry.Sequence = ++_nextSequence;
             int writeIndex = (_head + _count) % _ring.Length;
             _ring[writeIndex] = entry;
 

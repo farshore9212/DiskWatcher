@@ -13,7 +13,8 @@ public enum ProcessSortColumn
     AverageLatencyMs = 6,
     ProcessId = 7,
     DisplayName = 8,
-    Category = 9
+    Category = 9,
+    CumulativeTotalBytes = 10
 }
 
 /// <summary>
@@ -34,6 +35,7 @@ public static class ProcessSummarySorter
                 ProcessSortColumn.TotalIops => a.TotalIops.CompareTo(b.TotalIops),
                 ProcessSortColumn.CumulativeReadBytes => a.CumulativeReadBytes.CompareTo(b.CumulativeReadBytes),
                 ProcessSortColumn.CumulativeWriteBytes => a.CumulativeWriteBytes.CompareTo(b.CumulativeWriteBytes),
+                ProcessSortColumn.CumulativeTotalBytes => a.CumulativeTotalBytes.CompareTo(b.CumulativeTotalBytes),
                 ProcessSortColumn.AverageLatencyMs => a.AverageLatencyMs.CompareTo(b.AverageLatencyMs),
                 ProcessSortColumn.ProcessId => a.Identity.ProcessId.CompareTo(b.Identity.ProcessId),
                 ProcessSortColumn.DisplayName => StringComparer.OrdinalIgnoreCase.Compare(a.Identity.DisplayName, b.Identity.DisplayName),
@@ -64,6 +66,7 @@ public static class ProcessSummarySorter
         "TotalIops" => ProcessSortColumn.TotalIops,
         "CumulativeReadBytes" => ProcessSortColumn.CumulativeReadBytes,
         "CumulativeWriteBytes" => ProcessSortColumn.CumulativeWriteBytes,
+        "CumulativeTotalBytes" => ProcessSortColumn.CumulativeTotalBytes,
         "AverageLatencyMs" => ProcessSortColumn.AverageLatencyMs,
         "ProcessId" => ProcessSortColumn.ProcessId,
         "DisplayName" => ProcessSortColumn.DisplayName,

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Windows;
+using DiskWatcher.App.Infrastructure;
 using DiskWatcher.Core.Diagnostics;
 
 namespace DiskWatcher.App.Views;
@@ -22,11 +23,9 @@ public partial class DiagnosticsDialog : Window
 
     private void LoadData()
     {
-        var entries = _buffer.GetLatest(500);
-        DiagnosticsGrid.ItemsSource = entries;
+        DiagnosticsGrid.ItemsSource = _buffer.GetLatest(500);
         EtwLostText.Text = _etwLost.ToString("N0", CultureInfo.InvariantCulture);
         QueueDroppedText.Text = _queueDropped.ToString("N0", CultureInfo.InvariantCulture);
-        LogCountText.Text = entries.Count.ToString("N0", CultureInfo.InvariantCulture);
     }
 
     private void OnRefreshClick(object sender, RoutedEventArgs e) => LoadData();
@@ -46,15 +45,6 @@ public partial class DiagnosticsDialog : Window
             sb.AppendLine($"[{entry.TimestampUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss.fff}] [{entry.Severity}] [{entry.Component}] {entry.Message}");
         }
 
-        try
-        {
-            Clipboard.SetText(sb.ToString());
-        }
-        catch
-        {
-            // 忽略剪贴板忙碌
-        }
+        ClipboardHelper.CopyWithFeedback(CopyButton, sb.ToString());
     }
-
-    private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
 }
