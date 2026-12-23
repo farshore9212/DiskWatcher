@@ -38,4 +38,14 @@ public static class MonotoneCurve
 
         tangents[count - 1] = previousSlope;
     }
+
+    /// <summary>
+    /// 相邻两点之间的插值，<paramref name="t"/> 从 0 到 1。两个增量是切线斜率乘以两点的横向间距。
+    /// </summary>
+    public static double Interpolate(double t, double start, double end, double startDelta, double endDelta)
+    {
+        double t2 = t * t;
+        double t3 = t2 * t;
+        return (2 * t3 - 3 * t2 + 1) * start + (t3 - 2 * t2 + t) * startDelta + (3 * t2 - 2 * t3) * end + (t3 - t2) * endDelta;
+    }
 }

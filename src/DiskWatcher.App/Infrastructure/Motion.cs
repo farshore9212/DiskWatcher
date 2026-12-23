@@ -13,12 +13,6 @@ internal static class Motion
 
     public static bool IsEnabled => SystemParameters.ClientAreaAnimation;
 
-    /// <summary>
-    /// 是否适合播放每秒都会重复的动画。没有硬件加速时（虚拟机、远程桌面）每一帧都由 CPU 光栅化，
-    /// 监控工具不应为此持续占用处理器；由用户操作触发的短暂动画不受此限制。
-    /// </summary>
-    public static bool IsContinuousEnabled => IsEnabled && RenderCapability.Tier >> 16 > 0;
-
     /// <summary>淡入，同时从 <paramref name="offsetY"/> 处滑动到原位。</summary>
     public static void SlideIn(UIElement element, double offsetY, int milliseconds = 180)
     {

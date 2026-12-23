@@ -14,7 +14,7 @@ namespace DiskWatcher.App.Controls;
 /// <summary>
 /// 实时读写速率曲线：
 /// - 横轴按采样时间戳定位，暂停或停顿期间显示为断开；
-/// - 新采样到达时曲线平滑左移、纵轴量程平滑过渡，动画只持续约半秒，其余时间不重绘；
+/// - 新采样到达时曲线平滑左移。曲线每秒只绘制一次并缓存为位图，动画期间仅平移图层，不逐帧重绘；
 /// - 悬停读数画在独立的图层上，移动鼠标不会重绘整张图。
 /// </summary>
 public sealed class ThroughputChartControl : FrameworkElement
@@ -23,7 +23,8 @@ public sealed class ThroughputChartControl : FrameworkElement
     private const double RightPad = 8;
     private const double TopPad = 10;
     private const double BottomPad = 20;
-    private const int TransitionMilliseconds = 500;
+    private const int SlideMilliseconds = 400;
+    private const int SlideFrameRate = 30;
 
     public static readonly DependencyProperty PointsProperty = Register<IReadOnlyList<ThroughputPoint>?>(
         nameof(Points), null, FrameworkPropertyMetadataOptions.AffectsRender, OnPointsChanged);
@@ -45,27 +46,31 @@ public sealed class ThroughputChartControl : FrameworkElement
     public static readonly DependencyProperty GridLineBrushProperty = RegisterBrush(nameof(GridLineBrush));
     public static readonly DependencyProperty SurfaceBrushProperty = RegisterBrush(nameof(SurfaceBrush));
 
-    /// <summary>从上一次采样过渡到最新采样的进度，由动画驱动。</summary>
-    private static readonly DependencyProperty TransitionProperty = Register(
-        "Transition", 1.0, FrameworkPropertyMetadataOptions.AffectsRender);
-
     private static readonly FontFamily ChartFont = new("Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI");
     private static readonly Typeface RegularTypeface = new(ChartFont, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
     private static readonly Typeface StrongTypeface = new(ChartFont, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
 
+    private readonly VisualCollection _layers;
+    private readonly ContainerVisual _seriesClip = new();
+    private readonly DrawingVisual _seriesLayer = new();
+    private readonly TranslateTransform _seriesOffset = new();
+    private readonly HeadMarker _readHead = new();
+    private readonly HeadMarker _writeHead = new();
     private readonly DrawingVisual _hoverLayer = new();
     private readonly Dictionary<string, FormattedText> _labelCache = [];
     private double _labelCacheDpi;
     private ChartPalette? _palette;
     private PlotArea? _plot;
     private Point? _hoverPosition;
-    private double _ceilingFrom;
-    private double _ceilingTo;
+    private double _seriesCacheScale;
+    private bool _hasNewSample;
 
     public ThroughputChartControl()
     {
         ClipToBounds = true;
-        AddVisualChild(_hoverLayer);
+        _seriesLayer.Transform = _seriesOffset;
+        _seriesClip.Children.Add(_seriesLayer);
+        _layers = new VisualCollection(this) { _seriesClip, _readHead, _writeHead, _hoverLayer };
     }
 
     public IReadOnlyList<ThroughputPoint>? Points
@@ -132,9 +137,9 @@ public sealed class ThroughputChartControl : FrameworkElement
     /// <summary>自绘控件默认不出现在辅助功能树中，读屏软件会完全忽略它。</summary>
     protected override AutomationPeer OnCreateAutomationPeer() => new FrameworkElementAutomationPeer(this);
 
-    protected override int VisualChildrenCount => 1;
+    protected override int VisualChildrenCount => _layers.Count;
 
-    protected override Visual GetVisualChild(int index) => _hoverLayer;
+    protected override Visual GetVisualChild(int index) => _layers[index];
 
     private static DependencyProperty Register<T>(
         string name, T defaultValue, FrameworkPropertyMetadataOptions options, PropertyChangedCallback? onChanged = null) =>
@@ -151,24 +156,16 @@ public sealed class ThroughputChartControl : FrameworkElement
             chart._labelCache.Clear();
         });
 
-    private static void OnPointsChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
-    {
-        var chart = (ThroughputChartControl)d;
-        bool hasNewSample =
+    private static void OnPointsChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) =>
+        ((ThroughputChartControl)d)._hasNewSample =
             e.OldValue is IReadOnlyList<ThroughputPoint> { Count: > 0 } before &&
             e.NewValue is IReadOnlyList<ThroughputPoint> { Count: > 1 } after &&
             after[^1].TimestampUtc > before[^1].TimestampUtc;
 
-        if (hasNewSample && chart.IsVisible && Motion.IsContinuousEnabled)
-        {
-            var animation = Motion.CreateAnimation(0, 1, TransitionMilliseconds);
-            Timeline.SetDesiredFrameRate(animation, 30);
-            chart.BeginAnimation(TransitionProperty, animation);
-        }
-        else
-        {
-            chart.BeginAnimation(TransitionProperty, null);
-        }
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        InvalidateVisual();
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -188,6 +185,8 @@ public sealed class ThroughputChartControl : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         _plot = null;
+        bool slide = _hasNewSample && IsVisible && Motion.IsEnabled;
+        _hasNewSample = false;
         var bounds = new Rect(0, 0, ActualWidth, ActualHeight);
 
         // WPF 只对绘制过的区域做命中测试；铺一层透明底，鼠标停在曲线以外的空白处也能触发悬停读数
@@ -195,57 +194,30 @@ public sealed class ThroughputChartControl : FrameworkElement
 
         double plotWidth = bounds.Width - LeftPad - RightPad;
         double plotHeight = bounds.Height - TopPad - BottomPad;
-        if (plotWidth < 40 || plotHeight < 20)
+        if (plotWidth >= 40 && plotHeight >= 20)
         {
-            RenderHoverLayer();
-            return;
-        }
+            var palette = _palette ??= new ChartPalette(this);
+            var points = Points ?? [];
+            int windowSeconds = Math.Max(10, WindowSeconds);
+            int windowStart = ThroughputTimeline.FindWindowStart(points, windowSeconds);
+            var latest = points.Count > 0 ? points[^1].TimestampUtc : DateTimeOffset.UtcNow;
+            var area = new Rect(LeftPad, TopPad, plotWidth, plotHeight);
+            _plot = new PlotArea(area, GetCeiling(points, windowStart), UseLogScale, latest, windowSeconds);
 
-        var palette = _palette ??= new ChartPalette(this);
-        var points = Points ?? [];
-        int windowSeconds = Math.Max(10, WindowSeconds);
-        double transition = (double)GetValue(TransitionProperty);
-
-        int windowStart = ThroughputTimeline.FindWindowStart(points, windowSeconds);
-        double ceiling = GetAnimatedCeiling(points, windowStart, transition);
-        var latest = points.Count > 0 ? points[^1].TimestampUtc : DateTimeOffset.UtcNow;
-        bool headIsMoving = transition < 1 && points.Count > 1 && ThroughputTimeline.FindSegmentEnd(points, points.Count - 2) == points.Count;
-        if (headIsMoving)
-        {
-            var previous = points[^2].TimestampUtc;
-            latest = previous + (latest - previous) * transition;
-        }
-
-        var plot = new PlotArea(new Rect(LeftPad, TopPad, plotWidth, plotHeight), ceiling, UseLogScale, latest, windowSeconds);
-        DrawAxes(dc, plot, palette);
-
-        if (points.Count == 0)
-        {
-            var empty = GetLabel("等待数据…");
-            dc.DrawText(empty, new Point(LeftPad + (plotWidth - empty.Width) / 2, TopPad + (plotHeight - empty.Height) / 2));
-        }
-        else
-        {
-            // 左侧滑出窗口的部分要裁掉；上下和右侧留出线宽与端点圆点的余量
-            dc.PushClip(new RectangleGeometry(new Rect(LeftPad, 0, plotWidth + RightPad, TopPad + plotHeight + 2)));
-            int start = Math.Max(0, windowStart - 1);
-            for (int end; start < points.Count; start = end)
+            DrawAxes(dc, _plot, palette);
+            if (points.Count == 0)
             {
-                end = ThroughputTimeline.FindSegmentEnd(points, start);
-                double headProgress = headIsMoving && end == points.Count ? transition : 1;
-                DrawSeries(dc, points, start, end, plot, palette.Read, palette.Surface, static p => p.ReadBytesPerSec, headProgress);
-                DrawSeries(dc, points, start, end, plot, palette.Write, palette.Surface, static p => p.WriteBytesPerSec, headProgress);
+                var empty = GetLabel("等待数据…");
+                dc.DrawText(empty, new Point(LeftPad + (plotWidth - empty.Width) / 2, TopPad + (plotHeight - empty.Height) / 2));
             }
 
-            dc.Pop();
+            RenderSeriesLayer(points, windowStart, _plot, palette, slide);
         }
 
-        _plot = plot;
         RenderHoverLayer();
     }
 
-    /// <summary>纵轴量程在过渡期间从旧上限渐变到新上限，避免整条曲线突然跳变。</summary>
-    private double GetAnimatedCeiling(IReadOnlyList<ThroughputPoint> points, int windowStart, double transition)
+    private static double GetCeiling(IReadOnlyList<ThroughputPoint> points, int windowStart)
     {
         double max = 0;
         for (int i = windowStart; i < points.Count; i++)
@@ -253,32 +225,72 @@ public sealed class ThroughputChartControl : FrameworkElement
             max = Math.Max(max, Math.Max(points[i].ReadBytesPerSec, points[i].WriteBytesPerSec));
         }
 
-        double target = RateAxis.GetCeiling(max);
-        if (target != _ceilingTo)
+        return RateAxis.GetCeiling(max);
+    }
+
+    private void RenderSeriesLayer(IReadOnlyList<ThroughputPoint> points, int windowStart, PlotArea plot, ChartPalette palette, bool slide)
+    {
+        // 位图缓存不会自动适配显示缩放，精度不足时曲线在高 DPI 屏幕上会发虚
+        double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        if (scale != _seriesCacheScale)
         {
-            _ceilingFrom = _ceilingTo > 0 ? _ceilingTo : target;
-            _ceilingTo = target;
+            _seriesCacheScale = scale;
+            _seriesLayer.CacheMode = new BitmapCache(scale);
         }
 
-        if (transition >= 1)
+        // 滑出窗口左缘的部分要裁掉；上下留出线宽的余量
+        _seriesClip.Clip = new RectangleGeometry(new Rect(plot.Area.Left, 0, plot.Area.Width, plot.Area.Bottom + 2));
+        var (readHead, writeHead) = (CurveEnd.None, CurveEnd.None);
+        using (var dc = _seriesLayer.RenderOpen())
         {
-            _ceilingFrom = target;
+            // 平移开始时左缘还能看到更早一秒的曲线，因此多画两个采样
+            int start = Math.Max(0, windowStart - 2);
+            for (int end; start < points.Count; start = end)
+            {
+                end = ThroughputTimeline.FindSegmentEnd(points, start);
+                readHead = DrawSeries(dc, points, start, end, plot, palette.Read, static p => p.ReadBytesPerSec);
+                writeHead = DrawSeries(dc, points, start, end, plot, palette.Write, static p => p.WriteBytesPerSec);
+            }
         }
 
-        return _ceilingFrom + (target - _ceilingFrom) * transition;
+        // 断档之后的首个采样与之前的曲线不相连，直接出现即可
+        double distance = slide ? readHead.Width : 0;
+        SetOrAnimate(_seriesOffset, TranslateTransform.XProperty, distance > 0 ? CreateSlide(static (p, width) => width * (1 - p), distance) : null, 0);
+        _readHead.Update(readHead, palette.Read.Brush, palette.Surface, distance > 0);
+        _writeHead.Update(writeHead, palette.Write.Brush, palette.Surface, distance > 0);
+    }
+
+    /// <summary>
+    /// 把“进度 → 数值”的函数转成关键帧。进度按三次缓出推进；曲线平移与端点圆点用同一组时刻，圆点因此始终贴在曲线上。
+    /// </summary>
+    private static DoubleAnimationUsingKeyFrames CreateSlide<TState>(Func<double, TState, double> getValue, TState state)
+    {
+        const int steps = 10;
+        var animation = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(SlideMilliseconds) };
+        for (int i = 0; i <= steps; i++)
+        {
+            double progress = (double)i / steps;
+            double time = 1 - Math.Cbrt(1 - progress);
+            animation.KeyFrames.Add(new LinearDoubleKeyFrame(getValue(progress, state), KeyTime.FromPercent(time)));
+        }
+
+        Timeline.SetDesiredFrameRate(animation, SlideFrameRate);
+        return animation;
+    }
+
+    private static void SetOrAnimate(TranslateTransform target, DependencyProperty property, DoubleAnimationUsingKeyFrames? animation, double value)
+    {
+        // 动画从下一帧才开始生效，先把基准值设为起点，避免终点画面闪现一帧
+        target.SetValue(property, animation is null ? value : animation.KeyFrames[0].Value);
+        target.BeginAnimation(property, animation);
     }
 
     private void DrawAxes(DrawingContext dc, PlotArea plot, ChartPalette palette)
     {
         var area = plot.Area;
-        foreach (double tick in RateAxis.GetTicks(_ceilingTo, plot.LogScale))
+        foreach (double tick in RateAxis.GetTicks(plot.Ceiling, plot.LogScale))
         {
             double y = plot.MapY(tick);
-            if (y < area.Top - 0.5)
-            {
-                continue;
-            }
-
             double snapped = Math.Round(y) + 0.5;
             dc.DrawLine(palette.GridPen, new Point(area.Left, snapped), new Point(area.Right, snapped));
             var label = GetLabel(tick == 0 ? "0" : ByteRateFormatter.FormatAxisRate(tick));
@@ -290,19 +302,15 @@ public sealed class ThroughputChartControl : FrameworkElement
         dc.DrawText(now, new Point(area.Right - now.Width, area.Bottom + 4));
     }
 
-    /// <summary>
-    /// 绘制一段连续无断档的采样。<paramref name="headProgress"/> 小于 1 时，末端从倒数第二个采样滑向最新采样。
-    /// </summary>
-    private static void DrawSeries(
+    /// <summary>绘制一段连续无断档的采样，返回其末端。</summary>
+    private static CurveEnd DrawSeries(
         DrawingContext dc,
         IReadOnlyList<ThroughputPoint> points,
         int start,
         int end,
         PlotArea plot,
         SeriesStyle style,
-        Brush surface,
-        Func<ThroughputPoint, double> selector,
-        double headProgress)
+        Func<ThroughputPoint, double> selector)
     {
         int count = end - start;
         Span<double> x = count <= 512 ? stackalloc double[count] : new double[count];
@@ -313,56 +321,44 @@ public sealed class ThroughputChartControl : FrameworkElement
             y[i] = plot.MapY(selector(points[start + i]));
         }
 
-        if (headProgress < 1 && count > 1)
+        if (count == 1)
         {
-            x[count - 1] = x[count - 2] + (x[count - 1] - x[count - 2]) * headProgress;
-            y[count - 1] = y[count - 2] + (y[count - 1] - y[count - 2]) * headProgress;
-            if (x[count - 1] - x[count - 2] < 0.01)
-            {
-                count--;
-            }
+            dc.DrawEllipse(style.Brush, null, new Point(x[0], y[0]), 3, 3);
+            return new CurveEnd(x[0], y[0], y[0], 0, 0, 0);
         }
 
-        var head = new Point(x[count - 1], y[count - 1]);
-        if (count > 1)
+        Span<double> tangents = count <= 512 ? stackalloc double[count] : new double[count];
+        MonotoneCurve.ComputeTangents(x, y, tangents);
+
+        var line = new StreamGeometry();
+        var area = new StreamGeometry();
+        using (var lineContext = line.Open())
+        using (var areaContext = area.Open())
         {
-            Span<double> tangents = count <= 512 ? stackalloc double[count] : new double[count];
-            MonotoneCurve.ComputeTangents(x[..count], y[..count], tangents);
-
-            var line = new StreamGeometry();
-            var area = new StreamGeometry();
-            using (var lineContext = line.Open())
-            using (var areaContext = area.Open())
+            var first = new Point(x[0], y[0]);
+            lineContext.BeginFigure(first, isFilled: false, isClosed: false);
+            areaContext.BeginFigure(new Point(first.X, plot.Area.Bottom), isFilled: true, isClosed: true);
+            areaContext.LineTo(first, isStroked: false, isSmoothJoin: false);
+            for (int i = 1; i < count; i++)
             {
-                var first = new Point(x[0], y[0]);
-                lineContext.BeginFigure(first, isFilled: false, isClosed: false);
-                areaContext.BeginFigure(new Point(first.X, plot.Area.Bottom), isFilled: true, isClosed: true);
-                areaContext.LineTo(first, isStroked: false, isSmoothJoin: false);
-                for (int i = 1; i < count; i++)
-                {
-                    double third = (x[i] - x[i - 1]) / 3;
-                    var control1 = new Point(x[i - 1] + third, y[i - 1] + tangents[i - 1] * third);
-                    var control2 = new Point(x[i] - third, y[i] - tangents[i] * third);
-                    var target = new Point(x[i], y[i]);
-                    lineContext.BezierTo(control1, control2, target, isStroked: true, isSmoothJoin: true);
-                    areaContext.BezierTo(control1, control2, target, isStroked: false, isSmoothJoin: true);
-                }
-
-                areaContext.LineTo(new Point(head.X, plot.Area.Bottom), isStroked: false, isSmoothJoin: false);
+                double third = (x[i] - x[i - 1]) / 3;
+                var control1 = new Point(x[i - 1] + third, y[i - 1] + tangents[i - 1] * third);
+                var control2 = new Point(x[i] - third, y[i] - tangents[i] * third);
+                var target = new Point(x[i], y[i]);
+                lineContext.BezierTo(control1, control2, target, isStroked: true, isSmoothJoin: true);
+                areaContext.BezierTo(control1, control2, target, isStroked: false, isSmoothJoin: true);
             }
 
-            line.Freeze();
-            area.Freeze();
-            dc.DrawGeometry(style.Area, null, area);
-            dc.DrawGeometry(null, style.Line, line);
+            areaContext.LineTo(new Point(x[^1], plot.Area.Bottom), isStroked: false, isSmoothJoin: false);
         }
 
-        bool isLiveHead = end == points.Count;
-        if (isLiveHead || count == 1)
-        {
-            dc.DrawEllipse(surface, null, head, 5, 5);
-            dc.DrawEllipse(style.Brush, null, head, 3, 3);
-        }
+        line.Freeze();
+        area.Freeze();
+        dc.DrawGeometry(style.Area, null, area);
+        dc.DrawGeometry(null, style.Line, line);
+
+        double width = x[^1] - x[^2];
+        return new CurveEnd(x[^1], y[^2], y[^1], tangents[^2] * width, tangents[^1] * width, width);
     }
 
     private void RenderHoverLayer()
@@ -471,6 +467,39 @@ public sealed class ThroughputChartControl : FrameworkElement
             Area.Left + ThroughputTimeline.GetPosition(timestamp, Latest, WindowSeconds) * Area.Width;
 
         public double MapY(double value) => Area.Bottom - RateAxis.GetPosition(value, Ceiling, LogScale) * Area.Height;
+    }
+
+    /// <summary>曲线的最后一小段：末端位置，以及从倒数第二个采样到最新采样的走势。</summary>
+    private readonly record struct CurveEnd(double X, double PreviousY, double Y, double StartDelta, double EndDelta, double Width)
+    {
+        public static CurveEnd None { get; } = new(double.NaN, 0, 0, 0, 0, 0);
+
+        public double GetY(double progress) => MonotoneCurve.Interpolate(progress, PreviousY, Y, StartDelta, EndDelta);
+    }
+
+    /// <summary>标出最新采样的圆点。横向固定在曲线末端，纵向随曲线移动。</summary>
+    private sealed class HeadMarker : DrawingVisual
+    {
+        private readonly TranslateTransform _position = new();
+
+        public HeadMarker() => Transform = _position;
+
+        public void Update(CurveEnd end, Brush brush, Brush surface, bool animate)
+        {
+            using (var dc = RenderOpen())
+            {
+                if (double.IsNaN(end.X))
+                {
+                    return;
+                }
+
+                dc.DrawEllipse(surface, null, default, 5, 5);
+                dc.DrawEllipse(brush, null, default, 3, 3);
+            }
+
+            _position.X = end.X;
+            SetOrAnimate(_position, TranslateTransform.YProperty, animate ? CreateSlide(static (p, e) => e.GetY(p), end) : null, end.Y);
+        }
     }
 
     private sealed record SeriesStyle(Brush Brush, Pen Line, Brush Area);

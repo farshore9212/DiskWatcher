@@ -22,7 +22,7 @@ public class ChartingAndPathTests
             double width = x[i + 1] - x[i];
             for (double t = 0; t <= 1; t += 0.02)
             {
-                double value = Hermite(t, y[i], y[i + 1], tangents[i] * width, tangents[i + 1] * width);
+                double value = MonotoneCurve.Interpolate(t, y[i], y[i + 1], tangents[i] * width, tangents[i + 1] * width);
                 Assert.InRange(value, Math.Min(y[i], y[i + 1]) - 1e-9, Math.Max(y[i], y[i + 1]) + 1e-9);
             }
         }
@@ -40,12 +40,6 @@ public class ChartingAndPathTests
         Assert.Equal([5, 5], pair);
 
         Assert.Throws<ArgumentException>(() => MonotoneCurve.ComputeTangents([0, 1], [0], new double[2]));
-    }
-
-    private static double Hermite(double t, double p0, double p1, double m0, double m1)
-    {
-        double t2 = t * t, t3 = t2 * t;
-        return (2 * t3 - 3 * t2 + 1) * p0 + (t3 - 2 * t2 + t) * m0 + (-2 * t3 + 3 * t2) * p1 + (t3 - t2) * m1;
     }
 
     [Theory]
