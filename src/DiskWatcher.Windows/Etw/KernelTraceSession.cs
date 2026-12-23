@@ -17,6 +17,9 @@ internal sealed class KernelTraceSession
 {
     public const int BufferSizeMegabytes = 64;
 
+    /// <summary>wdm.h 中的 IRP_PAGING_IO：由缓存 / 内存管理器发起，而非程序直接调用读写接口。</summary>
+    private const int IrpPagingIo = 0x2;
+
     /// <param name="OnEndedUnexpectedly">会话并非由我方停止时在泵线程上回调；第二个参数为导致中断的异常，外部正常停止时为 null。</param>
     public sealed record Callbacks(
         Action<DiskIoEvent> OnIoEvent,
@@ -258,6 +261,11 @@ internal sealed class KernelTraceSession
         }
 
         ulong fileKey = data.FileKey;
+        if (_correlator.IsDuplicateFileIo(fileKey, operation, isPagingIo: ((int)data.IoFlags & IrpPagingIo) != 0))
+        {
+            return;
+        }
+
         string fileName = data.FileName ?? string.Empty;
         _correlator.TryGetDiskNumber(fileKey, out int diskNumber);
 

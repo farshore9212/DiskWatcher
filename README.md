@@ -9,7 +9,7 @@
 - **精准拆分 `svchost.exe` 服务与 `System (PID 4)` 线索归因**：结合非阻塞后台刷新的服务目录（`EnumServicesStatusEx`）、短 TTL 线程 `TEB.SubProcessTag` 缓存（`sechost.dll!I_QueryTagInformation`）及 `ProcessStartTimeTicks` 防 PID 复用机制，精准区分同宿主多服务；对 `System (PID 4)` 延迟落盘 I/O 自动关联访问过同一文件的应用/服务线索（写入方优先，只见过读取时会明确标注）；短命进程由 ETW 启动事件还原身份。
 - **双模式 I/O 追踪与平滑可视化**：
   - **物理磁盘 I/O（默认）**：监听 `DiskIORead` / `DiskIOWrite`，严格对应真实物理盘读写与系统资源监视器指标。
-  - **包含文件缓存 I/O（可选）**：监听 `FileIORead` / `FileIOWrite`，通过 `FileKey` 关联还原存量已打开文件的物理磁盘号。
+  - **包含文件缓存 I/O（可选）**：监听 `FileIORead` / `FileIOWrite`，通过 `FileKey` 关联还原存量已打开文件的物理磁盘号；程序写入缓存与系统随后刷盘只计一次，内存映射文件的读写照常统计。
   - **2 秒滑动窗口平滑与零分配矢量图**：消除 ETW 批冲刷锯齿，自定义矢量双通道折线图支持 60 秒 / 5 分钟窗口、**对数坐标轴（Log）**、悬停读数，暂停期间如实显示为断开；支持全列排序（点击列头）、置顶窗口、排除自身 I/O、多文件明细表及异步 **UTF-8 BOM CSV 导出**（Excel 中文无乱码）。
 - **安全进程与服务运维**：支持查看完整命令行（`NtQueryInformationProcess(ProcessCommandLineInformation)` + `ArrayPool` 缓冲）、通过 Shell `SHOpenFolderAndSelectItems` 精准定位含逗号/特殊字符路径的所在目录、停止/重启 Windows 服务（事先列出受影响的依赖服务，重启后按顺序恢复），以及终止进程前二次校验启动时间与进程名防 PID 复用误杀；系统关键进程与同时承载多个服务的共享 `svchost.exe` 禁止直接终止。
 - **单实例运行**：ETW 会话名全系统唯一，重复启动时会直接激活已有窗口。

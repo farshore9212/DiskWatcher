@@ -63,6 +63,29 @@ public sealed class FileActivityCorrelatorTests
         Assert.Equal(-1, disk);
     }
 
+    [Fact]
+    public void PagingIo_IsDuplicateOnlyAfterDirectAccessInTheSameDirection()
+    {
+        var correlator = new FileActivityCorrelator();
+
+        // 内存映射文件：只有 paging I/O，必须统计
+        Assert.False(correlator.IsDuplicateFileIo(FileKey, IoOperation.Write, isPagingIo: true));
+
+        // 程序写入缓存后，系统刷盘产生的 paging 写入是重复的；程序自己的后续写入与缓存读取不受影响
+        Assert.False(correlator.IsDuplicateFileIo(FileKey, IoOperation.Write, isPagingIo: false));
+        Assert.True(correlator.IsDuplicateFileIo(FileKey, IoOperation.Write, isPagingIo: true));
+        Assert.False(correlator.IsDuplicateFileIo(FileKey, IoOperation.Write, isPagingIo: false));
+        Assert.False(correlator.IsDuplicateFileIo(FileKey, IoOperation.Read, isPagingIo: true));
+
+        // FileKey 被复用后属于另一个文件
+        correlator.Forget(FileKey);
+        Assert.False(correlator.IsDuplicateFileIo(FileKey, IoOperation.Write, isPagingIo: true));
+
+        // 无法识别的文件不能互相影响
+        Assert.False(correlator.IsDuplicateFileIo(0, IoOperation.Write, isPagingIo: false));
+        Assert.False(correlator.IsDuplicateFileIo(0, IoOperation.Write, isPagingIo: true));
+    }
+
     private static void AssertOwner(FileActivityCorrelator correlator, IoOperation operation, int expectedPid, FileAccessRole expectedRole)
     {
         Assert.True(correlator.TryGetOwner(FileKey, operation, out int pid, out var role));

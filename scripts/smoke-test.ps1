@@ -91,3 +91,5 @@ finally {
 }
 
 Write-Host "冒烟测试通过。" -ForegroundColor Green
+# 最后一次 logman 查询因会话已清理而返回非零，不能让它成为本脚本的退出码
+exit 0

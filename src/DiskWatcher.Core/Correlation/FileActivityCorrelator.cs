@@ -4,7 +4,7 @@ using DiskWatcher.Core.Models;
 namespace DiskWatcher.Core.Correlation;
 
 /// <summary>
-/// 按内核 FileKey 记录文件的写入 / 创建 / 读取进程以及所在物理盘，供 System (PID 4) I/O 归因与逻辑模式补全盘号使用。
+/// 按内核 FileKey 记录文件的写入 / 创建 / 读取进程以及所在物理盘，供 System (PID 4) I/O 归因、逻辑模式补全盘号与去除重复计数使用。
 /// 每个 ETW 会话独占一个实例，且只在该会话的泵线程上访问，因此无需任何锁。
 /// </summary>
 public sealed class FileActivityCorrelator
@@ -13,13 +13,17 @@ public sealed class FileActivityCorrelator
 
     private readonly record struct Owners(int WriterPid, int CreatorPid, int ReaderPid);
 
+    private readonly record struct DirectAccess(bool Read, bool Written);
+
     private readonly GenerationalCache<ulong, Owners> _owners;
     private readonly GenerationalCache<ulong, int> _diskNumbers;
+    private readonly GenerationalCache<ulong, DirectAccess> _directAccesses;
 
     public FileActivityCorrelator(int capacity = DefaultCapacity)
     {
         _owners = new GenerationalCache<ulong, Owners>(capacity);
         _diskNumbers = new GenerationalCache<ulong, int>(capacity);
+        _directAccesses = new GenerationalCache<ulong, DirectAccess>(capacity);
     }
 
     /// <summary>记录一次文件访问；System 自身（PID ≤ 4）不能作为关联线索，会被忽略。</summary>
@@ -88,11 +92,38 @@ public sealed class FileActivityCorrelator
         return false;
     }
 
+    /// <summary>
+    /// 判断逻辑模式下的一次文件 I/O 是否与已统计的 I/O 重复：程序读写缓存时已记过一次，缓存管理器随后刷盘或填充缓存又会产生 paging I/O。
+    /// 内存映射文件只有 paging I/O，因此仅当同一文件出现过同方向的直接读写时才视为重复。
+    /// </summary>
+    public bool IsDuplicateFileIo(ulong fileKey, IoOperation operation, bool isPagingIo)
+    {
+        if (fileKey == 0)
+        {
+            return false;
+        }
+
+        _directAccesses.TryGetValue(fileKey, out var access);
+        if (isPagingIo)
+        {
+            return operation == IoOperation.Write ? access.Written : access.Read;
+        }
+
+        var updated = operation == IoOperation.Write ? access with { Written = true } : access with { Read = true };
+        if (updated != access)
+        {
+            _directAccesses.Set(fileKey, updated);
+        }
+
+        return false;
+    }
+
     /// <summary>文件对象销毁后 FileKey 会被内核复用，必须立即忘记旧关联。</summary>
     public void Forget(ulong fileKey)
     {
         _owners.Remove(fileKey);
         _diskNumbers.Remove(fileKey);
+        _directAccesses.Remove(fileKey);
     }
 
     private static void Consider(

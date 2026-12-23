@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.IO.MemoryMappedFiles;
 using DiskWatcher.Core.Models;
 using DiskWatcher.Windows.Etw;
 using Microsoft.Diagnostics.Tracing.Session;
@@ -113,6 +114,26 @@ public sealed class EtwDiskIoMonitorTests : IDisposable
 
         long written = EventsForTestFile().Where(e => e.Operation == IoOperation.Write).Sum(e => e.TransferSizeBytes);
         Assert.Equal(megabytes, written / 1048576.0, tolerance: 0.5);
+    }
+
+    [ElevatedFact]
+    public void LogicalMode_StillCountsMemoryMappedWrites()
+    {
+        const int megabytes = 8;
+        Start(IoEventSource.LogicalFile);
+
+        var data = new byte[megabytes * 1024 * 1024];
+        Random.Shared.NextBytes(data);
+        using (var mapped = MemoryMappedFile.CreateFromFile(_filePath, FileMode.CreateNew, mapName: null, data.Length))
+        using (var view = mapped.CreateViewAccessor())
+        {
+            view.WriteArray(0, data, 0, data.Length);
+            view.Flush();
+        }
+
+        WaitUntil(
+            () => EventsForTestFile().Where(e => e.Operation == IoOperation.Write).Sum(e => e.TransferSizeBytes) >= data.Length,
+            "收到内存映射文件的写入");
     }
 
     [ElevatedFact]
