@@ -12,7 +12,10 @@ public sealed partial class TargetNavItemViewModel : ObservableObject
     public required MonitorTarget Target { get; init; }
     public required string Title { get; init; }
     public required string Subtitle { get; init; }
-    public string? BusBadge { get; init; }
+
+    /// <summary>鼠标悬停时显示的技术细节（磁盘编号、文件系统、设备路径等）。</summary>
+    public string? Description { get; init; }
+    public bool IsRemovable { get; init; }
     public bool IsVolumeChild { get; init; }
 
     [ObservableProperty]

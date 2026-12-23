@@ -43,21 +43,21 @@ public sealed partial class DiskSidebarViewModel : ObservableObject
             {
                 Target = MonitorTarget.All(),
                 Title = "全部硬盘",
-                Subtitle = $"共 {disks.Count} 块物理硬盘",
-                BusBadge = "ALL",
+                Subtitle = $"共 {disks.Count} 块",
                 IsVolumeChild = false
             });
 
             foreach (var disk in disks)
             {
                 var diskTarget = MonitorTarget.ForPhysicalDisk(disk);
-                string diskSubtitle = $"{ByteRateFormatter.FormatBytes(disk.SizeBytes)} · {disk.DriveSummary}";
+                string diskSubtitle = $"{disk.BusType} · {ByteRateFormatter.FormatBytes(disk.SizeBytes)}";
                 Targets.Add(new TargetNavItemViewModel
                 {
                     Target = diskTarget,
-                    Title = disk.DisplayTitle,
+                    Title = string.IsNullOrWhiteSpace(disk.Model) ? disk.DisplayTitle : disk.Model,
+                    Description = $"{disk.DisplayTitle} · {disk.DriveSummary}",
                     Subtitle = diskSubtitle,
-                    BusBadge = disk.BusType,
+                    IsRemovable = disk.BusType.Contains("USB", StringComparison.OrdinalIgnoreCase),
                     IsVolumeChild = false
                 });
 
@@ -66,21 +66,15 @@ public sealed partial class DiskSidebarViewModel : ObservableObject
                     var volTarget = MonitorTarget.ForVolume(vol);
                     string fs = string.IsNullOrWhiteSpace(vol.FileSystem) ? "未知文件系统" : vol.FileSystem;
                     string volSub = vol.TotalSizeBytes > 0
-                        ? $"{fs} · 可用 {ByteRateFormatter.FormatBytes(vol.FreeSpaceBytes)} / {ByteRateFormatter.FormatBytes(vol.TotalSizeBytes)}"
+                        ? $"可用 {ByteRateFormatter.FormatBytes(vol.FreeSpaceBytes)}"
                         : fs;
-
-                    string badge = !string.IsNullOrWhiteSpace(vol.DriveLetter)
-                        ? vol.DriveLetter
-                        : !string.IsNullOrWhiteSpace(vol.PrimaryMountPrefix)
-                            ? "MNT"
-                            : "VOL";
 
                     Targets.Add(new TargetNavItemViewModel
                     {
                         Target = volTarget,
                         Title = vol.DisplayTitle,
                         Subtitle = volSub,
-                        BusBadge = badge,
+                        Description = $"{fs} · 共 {ByteRateFormatter.FormatBytes(vol.TotalSizeBytes)} · {vol.NtDevicePath}",
                         IsVolumeChild = true
                     });
                 }

@@ -6,93 +6,28 @@
              ShutdownMode="OnMainWindowClose">
     <Application.Resources>
         <ResourceDictionary>
-            <conv:BytesPerSecConverter x:Key="BytesPerSecConverter" />
-            <conv:BytesSizeConverter x:Key="BytesSizeConverter" />
-            <conv:IopsConverter x:Key="IopsConverter" />
-            <conv:LatencyConverter x:Key="LatencyConverter" />
-            <conv:CategoryBadgeBrushConverter x:Key="CategoryBadgeBrushConverter" />
-            <conv:OperationBrushConverter x:Key="OperationBrushConverter" />
-            <conv:OperationLabelConverter x:Key="OperationLabelConverter" />
-            <conv:IoSourceLabelConverter x:Key="IoSourceLabelConverter" />
-            <conv:DiagnosticSeverityBrushConverter x:Key="DiagnosticSeverityBrushConverter" />
-            <conv:DiagnosticSeverityLabelConverter x:Key="DiagnosticSeverityLabelConverter" />
-            <conv:LocalTimeConverter x:Key="LocalTimeConverter" />
-            <conv:BoolToOpacityConverter x:Key="BoolToOpacityConverter" />
-            <conv:NullToVisibilityConverter x:Key="NullToVisibilityConverter" />
-            <conv:BoolToVisibilityConverter x:Key="BoolToVisibilityConverter" />
-            <conv:EnumToIntConverter x:Key="EnumToIntConverter" />
-            <conv:ValueEqualsConverter x:Key="ValueEqualsConverter" />
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/Themes/Controls.xaml" />
+            </ResourceDictionary.MergedDictionaries>
 
-            <!-- 语义化读写与告警主题色 -->
-            <SolidColorBrush x:Key="ReadAccentBrush" Color="#0078D4" />
-            <SolidColorBrush x:Key="WriteAccentBrush" Color="#E06C1B" />
-            <SolidColorBrush x:Key="SuccessAccentBrush" Color="#107C10" />
-            <SolidColorBrush x:Key="WarningAccentBrush" Color="#CA5010" />
-            <SolidColorBrush x:Key="DangerAccentBrush" Color="#C42B1C" />
-
-            <!-- Fluent 卡片容器样式 -->
-            <Style x:Key="FluentCardStyle" TargetType="Border">
-                <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
-                <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
-                <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="8" />
-                <Setter Property="Padding" Value="14,10" />
-            </Style>
-
-            <!-- 紧凑工具按钮样式 -->
-            <Style x:Key="CompactButtonStyle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-                <Setter Property="Padding" Value="10,5" />
-                <Setter Property="FontSize" Value="12.5" />
-                <Setter Property="Cursor" Value="Hand" />
-            </Style>
-
-            <!-- 可复用胶囊单选筛选按钮样式（消除多处重复 DataTrigger 样板，支持原生键盘方向键导航） -->
-            <Style x:Key="FilterPillRadioStyle" TargetType="RadioButton">
-                <Setter Property="Cursor" Value="Hand" />
-                <Setter Property="FontSize" Value="12" />
-                <Setter Property="Padding" Value="10,4" />
-                <Setter Property="Margin" Value="0,0,4,0" />
-                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
-                <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}" />
-                <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}" />
-                <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="Template">
-                    <Setter.Value>
-                        <ControlTemplate TargetType="RadioButton">
-                            <Border x:Name="PillBorder"
-                                    Background="{TemplateBinding Background}"
-                                    BorderBrush="{TemplateBinding BorderBrush}"
-                                    BorderThickness="{TemplateBinding BorderThickness}"
-                                    CornerRadius="5"
-                                    Padding="{TemplateBinding Padding}">
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <ControlTemplate.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="PillBorder" Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}" />
-                                </Trigger>
-                                <Trigger Property="IsChecked" Value="True">
-                                    <Setter TargetName="PillBorder" Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
-                                    <Setter TargetName="PillBorder" Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
-                                    <Setter Property="Foreground" Value="White" />
-                                </Trigger>
-                            </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                    </Setter.Value>
-                </Setter>
-            </Style>
-
-            <!-- 数据表格单元格样式 -->
-            <Style x:Key="GridCellTextStyle" TargetType="TextBlock">
-                <Setter Property="VerticalAlignment" Value="Center" />
-                <Setter Property="TextTrimming" Value="CharacterEllipsis" />
-                <Setter Property="Padding" Value="4,0" />
-            </Style>
-
-            <Style x:Key="GridCellRightTextStyle" TargetType="TextBlock" BasedOn="{StaticResource GridCellTextStyle}">
-                <Setter Property="TextAlignment" Value="Right" />
-                <Setter Property="FontFamily" Value="Consolas, Cascadia Mono, Segoe UI" />
-            </Style>
+            <conv:BytesPerSecConverter x:Key="Rate" />
+            <conv:BytesSizeConverter x:Key="Size" />
+            <conv:IopsConverter x:Key="Iops" />
+            <conv:BytesPerSecConverter x:Key="RateCell" ZeroText="–" />
+            <conv:BytesSizeConverter x:Key="SizeCell" ZeroText="–" />
+            <conv:IopsConverter x:Key="IopsCell" ZeroText="–" />
+            <conv:CountConverter x:Key="CountCell" />
+            <conv:LatencyConverter x:Key="LatencyCell" />
+            <conv:LocalTimeConverter x:Key="LocalTime" />
+            <conv:PathPartConverter x:Key="PathName" />
+            <conv:PathPartConverter x:Key="PathDirectory" UseDirectory="True" />
+            <conv:OperationLabelConverter x:Key="OperationLabel" />
+            <conv:IoSourceLabelConverter x:Key="IoSourceLabel" />
+            <conv:DiagnosticSeverityLabelConverter x:Key="DiagnosticSeverityLabel" />
+            <conv:VisibilityConverter x:Key="VisibleWhen" />
+            <conv:VisibilityConverter x:Key="CollapsedWhen" IsInverted="True" />
+            <conv:HasValueConverter x:Key="HasValue" />
+            <conv:ValueEqualsConverter x:Key="ValueEquals" />
         </ResourceDictionary>
     </Application.Resources>
 </Application>

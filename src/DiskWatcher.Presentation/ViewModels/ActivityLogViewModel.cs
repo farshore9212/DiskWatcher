@@ -14,8 +14,8 @@ public sealed partial class ActivityLogViewModel : ObservableObject
 {
     private readonly ActivityLogBuffer _logBuffer;
     private readonly Func<CategoryFilterOption> _categoryFilterProvider;
-    private readonly Func<string> _globalSearchProvider;
-    private readonly Action<string> _reportStatus;
+    private readonly Func<string> _searchProvider;
+    private readonly Action<Notification> _notify;
     private readonly Func<string, string?> _pickSaveCsvPath;
 
     public ObservableCollection<ActivityLogEntry> VisibleLogs { get; } = [];
@@ -24,7 +24,10 @@ public sealed partial class ActivityLogViewModel : ObservableObject
     private ActivityLogEntry? _selectedEntry;
 
     [ObservableProperty]
-    private string _searchText = string.Empty;
+    private bool _isEmpty = true;
+
+    [ObservableProperty]
+    private bool _hasActiveFilter;
 
     [ObservableProperty]
     private LogOperationFilterOption _operationFilter = LogOperationFilterOption.All;
@@ -38,18 +41,17 @@ public sealed partial class ActivityLogViewModel : ObservableObject
     public ActivityLogViewModel(
         ActivityLogBuffer logBuffer,
         Func<CategoryFilterOption> categoryFilterProvider,
-        Func<string> globalSearchProvider,
-        Action<string> reportStatus,
+        Func<string> searchProvider,
+        Action<Notification> notify,
         Func<string, string?> pickSaveCsvPath)
     {
         _logBuffer = logBuffer;
         _categoryFilterProvider = categoryFilterProvider;
-        _globalSearchProvider = globalSearchProvider;
-        _reportStatus = reportStatus;
+        _searchProvider = searchProvider;
+        _notify = notify;
         _pickSaveCsvPath = pickSaveCsvPath;
     }
 
-    partial void OnSearchTextChanged(string value) => Refresh();
     partial void OnOperationFilterChanged(LogOperationFilterOption value) => Refresh();
 
     [RelayCommand]
@@ -70,14 +72,16 @@ public sealed partial class ActivityLogViewModel : ObservableObject
             _ => null
         };
 
-        string effectiveSearch = string.IsNullOrWhiteSpace(SearchText) ? _globalSearchProvider() : SearchText;
+        string search = _searchProvider();
+        HasActiveFilter = catFilter is not null || opFilter is not null || !string.IsNullOrWhiteSpace(search);
         var latest = _logBuffer.QueryLatest(
             maxCount: 500,
-            searchText: effectiveSearch,
+            searchText: search,
             categoryFilter: catFilter,
             operationFilter: opFilter);
 
         SyncVisibleLogs(latest);
+        IsEmpty = VisibleLogs.Count == 0;
     }
 
     /// <summary>
@@ -133,17 +137,18 @@ public sealed partial class ActivityLogViewModel : ObservableObject
         {
             var logs = _logBuffer.GetAllChronological();
             await CsvExporter.WriteActivityLogsToFileAsync(filePath, logs);
-            _reportStatus($"已导出 {logs.Count} 条历史活动日志到：{filePath}");
+            _notify(new Notification($"已导出 {logs.Count} 条活动日志：{filePath}", NotificationKind.Success));
         }
         catch (Exception ex)
         {
-            _reportStatus($"导出日志 CSV 失败：{ex.Message}");
+            _notify(new Notification($"导出失败：{ex.Message}", NotificationKind.Error));
         }
     }
 
     public void Clear()
     {
         VisibleLogs.Clear();
+        IsEmpty = true;
         SelectedEntry = null;
     }
 }

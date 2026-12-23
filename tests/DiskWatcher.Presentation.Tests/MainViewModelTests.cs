@@ -72,7 +72,7 @@ public sealed class MainViewModelTests : IDisposable
 
         Assert.False(_viewModel.IsMonitoring);
         Assert.Equal("未获取到管理员权限", _viewModel.ErrorBannerMessage);
-        Assert.Equal("未获取到管理员权限", _viewModel.StatusMessage);
+        Assert.Equal("监控未运行", _viewModel.SessionCaption);
     }
 
     [Fact]
@@ -176,13 +176,13 @@ public sealed class MainViewModelTests : IDisposable
             ServiceName = "RpcSs",
             SharedHostServices = "RpcEptMapper, RpcSs"
         });
-        _viewModel.ConfirmAction = (_, _) => true;
+        _viewModel.ConfirmAction = _ => true;
 
         Assert.False(_viewModel.Processes.SelectedProcess!.CanTerminateProcess);
         _viewModel.TerminateProcessCommand.Execute(null);
 
         Assert.Empty(_actions.Terminated);
-        Assert.Contains("RpcEptMapper", _viewModel.StatusMessage);
+        Assert.Contains("RpcEptMapper", _viewModel.Notification?.Message);
     }
 
     [Fact]
@@ -191,11 +191,11 @@ public sealed class MainViewModelTests : IDisposable
         await _viewModel.InitializeAsync();
         await ShowProcessAsync(FakeResolver.CreateIdentity(100));
 
-        _viewModel.ConfirmAction = (_, _) => false;
+        _viewModel.ConfirmAction = _ => false;
         _viewModel.TerminateProcessCommand.Execute(null);
         Assert.Empty(_actions.Terminated);
 
-        _viewModel.ConfirmAction = (_, _) => true;
+        _viewModel.ConfirmAction = _ => true;
         _viewModel.TerminateProcessCommand.Execute(null);
         Assert.Equal(100, Assert.Single(_actions.Terminated).ProcessId);
     }
@@ -209,9 +209,9 @@ public sealed class MainViewModelTests : IDisposable
         await ShowProcessAsync(FakeResolver.CreateIdentity(300) with { Category = ProcessCategory.WindowsService, ServiceName = "Base" });
         _actions.Dependents = [new DependentService("Leaf", "叶子服务")];
         string? prompt = null;
-        _viewModel.ConfirmAction = (_, message) =>
+        _viewModel.ConfirmAction = request =>
         {
-            prompt = message;
+            prompt = request.Message;
             return confirmed;
         };
 
@@ -227,12 +227,12 @@ public sealed class MainViewModelTests : IDisposable
         await _viewModel.InitializeAsync();
         await ShowProcessAsync(FakeResolver.CreateIdentity(300) with { Category = ProcessCategory.WindowsService, ServiceName = "Base" });
         _actions.DependentsError = new InvalidOperationException("拒绝访问");
-        _viewModel.ConfirmAction = (_, _) => true;
+        _viewModel.ConfirmAction = _ => true;
 
         await _viewModel.StopServiceCommand.ExecuteAsync(null);
 
         Assert.Empty(_actions.ServiceOperations);
-        Assert.Contains("拒绝访问", _viewModel.StatusMessage);
+        Assert.Contains("拒绝访问", _viewModel.Notification?.Message);
     }
 
     [Theory]
@@ -242,7 +242,7 @@ public sealed class MainViewModelTests : IDisposable
     {
         _viewModel.CopyToClipboard = _ => succeeds;
         _viewModel.CopyTextCommand.Execute("text");
-        Assert.Contains(expected, _viewModel.StatusMessage);
+        Assert.Contains(expected, _viewModel.Notification?.Message);
     }
 
     private sealed class ImmediateScheduler : IUiScheduler
@@ -320,5 +320,104 @@ public sealed class MainViewModelTests : IDisposable
             ServiceOperations.Add($"{operation} {serviceName}");
             return Task.FromResult(new ActionResult(true, "完成"));
         }
+    }
+
+    private async Task EmitAsync(int processId, int bytes)
+    {
+        _monitor.Emit(SampleData.CreateEvent(processId, path: @"\Device\HarddiskVolume4\data.bin", bytes: bytes));
+        Assert.True(await _engine.DrainAsync(Timeout));
+    }
+
+    [Fact]
+    public async Task HeldOrder_KeepsRowsInPlaceUntilReleased_ButHonoursExplicitSorting()
+    {
+        await _viewModel.InitializeAsync();
+        int[] Order() => [.. _viewModel.Processes.VisibleProcesses.Select(p => p.ProcessId)];
+        _viewModel.Processes.ApplyColumnSort("CumulativeTotalBytes", descending: true);
+
+        await EmitAsync(100, 8_000);
+        await EmitAsync(200, 4_000);
+        _scheduler.Tick();
+        Assert.Equal([100, 200], Order());
+
+        _viewModel.Processes.IsOrderHeld = true;
+        await EmitAsync(200, 64_000);
+        await EmitAsync(300, 128_000);
+        _scheduler.Tick();
+        Assert.Equal([100, 200, 300], Order()); // 数值已变，已有的行不动，新行排在末尾
+        Assert.Equal(68_000, _viewModel.Processes.VisibleProcesses[1].CumulativeTotalBytes);
+
+        _viewModel.Processes.ApplyColumnSort("ProcessId", descending: true);
+        Assert.Equal([300, 200, 100], Order());
+
+        _viewModel.Processes.ApplyColumnSort("CumulativeTotalBytes", descending: true);
+        _viewModel.Processes.IsOrderHeld = false;
+        _scheduler.Tick();
+        Assert.Equal([300, 200, 100], Order());
+    }
+
+    [Fact]
+    public async Task ClearingFilters_RestoresBothLists()
+    {
+        await _viewModel.InitializeAsync();
+        await EmitAsync(100, 4_096);
+        _scheduler.Tick();
+        Assert.False(_viewModel.Processes.HasActiveFilter);
+
+        _viewModel.Processes.SearchText = "不存在的程序";
+        _viewModel.Processes.CategoryFilter = CategoryFilterOption.SystemKernel;
+        _viewModel.SelectedTabIndex = 1;
+        _viewModel.ActivityLog.OperationFilter = LogOperationFilterOption.WriteOnly;
+        _viewModel.ActivityLog.RefreshCommand.Execute(null);
+
+        Assert.True(_viewModel.Processes.IsEmpty);
+        Assert.True(_viewModel.Processes.HasActiveFilter);
+        Assert.True(_viewModel.ActivityLog.IsEmpty);
+        Assert.True(_viewModel.ActivityLog.HasActiveFilter);
+
+        _viewModel.ClearFiltersCommand.Execute(null);
+
+        Assert.False(_viewModel.Processes.IsEmpty);
+        Assert.False(_viewModel.Processes.HasActiveFilter);
+        Assert.False(_viewModel.ActivityLog.IsEmpty);
+        Assert.False(_viewModel.ActivityLog.HasActiveFilter);
+    }
+
+    [Fact]
+    public void Preferences_AreAppliedAndCaptured()
+    {
+        var applied = new List<ThemePreference>();
+        _viewModel.ApplyTheme = applied.Add;
+
+        _viewModel.ApplyPreferences(new UiPreferences { Theme = ThemePreference.Dark, ChartWindowSeconds = 300, UseLogScale = true });
+        _viewModel.SetThemeCommand.Execute(ThemePreference.Light);
+        var captured = _viewModel.CapturePreferences();
+
+        Assert.Equal(ThemePreference.Light, applied[^1]);
+        Assert.Contains(ThemePreference.Dark, applied);
+        Assert.Equal(ThemePreference.Light, captured.Theme);
+        Assert.Equal(300, captured.ChartWindowSeconds);
+        Assert.True(captured.UseLogScale);
+    }
+
+    [Fact]
+    public async Task Export_FollowsTheVisibleTab()
+    {
+        await _viewModel.InitializeAsync();
+        await EmitAsync(100, 4_096);
+        _scheduler.Tick();
+        var suggestedNames = new List<string>();
+        _viewModel.PickSaveCsvPath = name =>
+        {
+            suggestedNames.Add(name);
+            return null; // 用户取消
+        };
+
+        await _viewModel.ExportCurrentViewCommand.ExecuteAsync(null);
+        _viewModel.SelectedTabIndex = 1;
+        await _viewModel.ExportCurrentViewCommand.ExecuteAsync(null);
+
+        Assert.Equal(2, suggestedNames.Distinct().Count());
+        Assert.Null(_viewModel.Notification);
     }
 }

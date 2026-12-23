@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using DiskWatcher.Core.Aggregation;
 using DiskWatcher.Core.Models;
 
@@ -37,13 +38,28 @@ public sealed partial class ProcessTableViewModel : ObservableObject
     private ProcessRowViewModel? _selectedProcess;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasActiveFilter))]
     private CategoryFilterOption _categoryFilter = CategoryFilterOption.All;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasActiveFilter))]
     private string _searchText = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasActiveFilter))]
     private bool _showOnlyActiveInWindow;
+
+    [ObservableProperty]
+    private bool _isEmpty = true;
+
+    public bool HasActiveFilter =>
+        CategoryFilter != CategoryFilterOption.All || ShowOnlyActiveInWindow || !string.IsNullOrWhiteSpace(SearchText);
+
+    /// <summary>
+    /// 用户正在用鼠标瞄准列表时由视图置为 true：数值照常刷新，但行的先后次序保持不动，
+    /// 避免目标行在点击前的一瞬间被挤走而误点到别的进程。用户主动排序或筛选时仍立即生效。
+    /// </summary>
+    public bool IsOrderHeld { get; set; }
 
     [ObservableProperty]
     private ProcessSortColumn _sortColumn = ProcessSortColumn.TotalBytesPerSec;
@@ -72,6 +88,17 @@ public sealed partial class ProcessTableViewModel : ObservableObject
 
     partial void OnShowOnlyActiveInWindowChanged(bool value) => RebuildVisible();
 
+    [RelayCommand]
+    private void ClearFilters()
+    {
+        CategoryFilter = CategoryFilterOption.All;
+        ShowOnlyActiveInWindow = false;
+        SearchText = string.Empty;
+    }
+
+    [RelayCommand]
+    private void ClearSelection() => SelectedProcess = null;
+
     public void ApplyColumnSort(string? sortMemberPath, bool descending)
     {
         SortColumn = ProcessSummarySorter.ParseColumnName(sortMemberPath);
@@ -99,7 +126,7 @@ public sealed partial class ProcessTableViewModel : ObservableObject
             }
         }
 
-        RebuildVisible();
+        RebuildVisible(keepOrder: IsOrderHeld);
     }
 
     public IReadOnlyList<ProcessActivitySummary> GetVisibleSummaries() =>
@@ -110,10 +137,11 @@ public sealed partial class ProcessTableViewModel : ObservableObject
         _rowLookup.Clear();
         _lastAllSummaries = [];
         VisibleProcesses.Clear();
+        IsEmpty = true;
         SelectedProcess = null;
     }
 
-    private void RebuildVisible()
+    private void RebuildVisible(bool keepOrder = false)
     {
         string search = SearchText.Trim();
         var filtered = new List<ProcessActivitySummary>(_lastAllSummaries.Count);
@@ -150,6 +178,10 @@ public sealed partial class ProcessTableViewModel : ObservableObject
         }
 
         ProcessSummarySorter.Sort(filtered, SortColumn, SortDescending);
+        if (keepOrder)
+        {
+            filtered = KeepVisibleOrder(filtered);
+        }
 
         var desiredKeys = new HashSet<ProcessKey>(filtered.Count);
         for (int i = 0; i < filtered.Count; i++)
@@ -192,6 +224,20 @@ public sealed partial class ProcessTableViewModel : ObservableObject
                 VisibleProcesses.Move(currentIndex, targetIndex);
             }
         }
+
+        IsEmpty = VisibleProcesses.Count == 0;
+    }
+
+    /// <summary>已显示的行保持现有次序，新出现的行按排序结果追加在末尾（OrderBy 是稳定排序）。</summary>
+    private List<ProcessActivitySummary> KeepVisibleOrder(List<ProcessActivitySummary> sorted)
+    {
+        var positions = new Dictionary<ProcessKey, int>(VisibleProcesses.Count);
+        for (int i = 0; i < VisibleProcesses.Count; i++)
+        {
+            positions[VisibleProcesses[i].Key] = i;
+        }
+
+        return sorted.OrderBy(s => positions.GetValueOrDefault(s.Key, int.MaxValue)).ToList();
     }
 
     private static bool MatchesSearch(ProcessActivitySummary summary, string search)

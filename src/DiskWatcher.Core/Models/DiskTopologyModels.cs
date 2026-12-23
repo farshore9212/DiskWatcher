@@ -73,15 +73,19 @@ public sealed record VolumeInfo
     {
         get
         {
-            string anchor = !string.IsNullOrWhiteSpace(PrimaryMountPrefix)
-                ? PrimaryMountPrefix
-                : string.IsNullOrWhiteSpace(NtDevicePath)
-                    ? "未挂载卷"
-                    : NtDevicePath;
+            string label = VolumeLabel;
+            if (!string.IsNullOrWhiteSpace(PrimaryMountPrefix))
+            {
+                return string.IsNullOrWhiteSpace(label) ? PrimaryMountPrefix : $"{PrimaryMountPrefix} ({label})";
+            }
 
-            return string.IsNullOrWhiteSpace(VolumeLabel)
-                ? anchor
-                : $"{anchor} ({VolumeLabel})";
+            // EFI、恢复等隐藏分区通常没有卷标，用设备名区分它们
+            if (string.IsNullOrWhiteSpace(label))
+            {
+                label = NtDevicePath[(NtDevicePath.LastIndexOf('\\') + 1)..];
+            }
+
+            return string.IsNullOrWhiteSpace(label) ? "无盘符" : $"无盘符 ({label})";
         }
     }
 }

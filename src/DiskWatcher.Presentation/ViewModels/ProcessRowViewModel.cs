@@ -84,6 +84,7 @@ public sealed partial class ProcessRowViewModel : ObservableObject
     public bool HasExecutablePath => !string.IsNullOrWhiteSpace(ExecutablePath);
     public bool HasPrimaryFilePath => !string.IsNullOrWhiteSpace(PrimaryFilePath) && !PrimaryFilePath.Contains('<');
 
+    /// <summary>名称旁的补充说明；没有比名称更多的信息时为空。</summary>
     public string HostSubtitle
     {
         get
@@ -91,16 +92,16 @@ public sealed partial class ProcessRowViewModel : ObservableObject
             if (Category == ProcessCategory.WindowsService)
             {
                 return Identity.IsSharedServiceHost
-                    ? $"共享宿主：{ProcessName} (PID {ProcessId})"
-                    : $"宿主进程：{ProcessName} (PID {ProcessId})";
+                    ? $"{ProcessName}（多服务共享）"
+                    : ProcessName;
             }
 
             if (ProcessId == 4 && !string.IsNullOrWhiteSpace(PrimaryFileOwnerHint))
             {
-                return $"关联进程：{PrimaryFileOwnerHint}";
+                return $"关联：{PrimaryFileOwnerHint}";
             }
 
-            return !string.IsNullOrWhiteSpace(FileDescription) ? FileDescription! : ProcessName;
+            return FileDescription ?? string.Empty;
         }
     }
 
