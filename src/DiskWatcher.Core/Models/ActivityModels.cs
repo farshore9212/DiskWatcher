@@ -68,6 +68,17 @@ public sealed record ProcessIdentity
     public string? FileDescription { get; init; }
     public bool IsCriticalSystemProcess { get; init; }
 
+    /// <summary>
+    /// 该进程同时承载多个 Windows 服务时，列出全部服务名（以逗号分隔）；否则为 null。
+    /// 终止这类进程会连带停掉其它服务，因此一律禁止直接终止。
+    /// </summary>
+    public string? SharedHostServices { get; init; }
+
+    public bool IsSharedServiceHost => !string.IsNullOrEmpty(SharedHostServices);
+
+    /// <summary>是否允许直接终止该进程（系统关键进程与共享服务宿主除外）。</summary>
+    public bool CanBeTerminated => ProcessId > 4 && !IsCriticalSystemProcess && !IsSharedServiceHost;
+
     public ProcessKey Key => new(ProcessId, ServiceName, ProcessStartTimeTicks);
 
     public string DisplayName
@@ -182,7 +193,14 @@ public sealed record ActivityLogEntry(
     double ElapsedTimeMs,
     string DriveOrDisk,
     string FilePath,
-    string? AttributedOwnerHint = null);
+    string? AttributedOwnerHint = null)
+{
+    /// <summary>
+    /// 写入日志缓冲区时分配的递增序号。内容完全相同的两条 I/O 也因此互不相等，
+    /// 否则界面列表会把它们当作同一行而同时选中。
+    /// </summary>
+    public long Sequence { get; internal set; }
+}
 
 /// <summary>
 /// 单次周期快照，供 UI 批量增量刷新。

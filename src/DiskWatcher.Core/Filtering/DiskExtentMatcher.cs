@@ -9,6 +9,11 @@ public readonly record struct DiskMatchResult(
     string? ResolvedNtDevicePath,
     string DisplayPath)
 {
+    /// <summary>逻辑卷的吞吐徽章键，规则与 <see cref="MonitorTarget.VolumeKey"/> 保持一致。</summary>
+    public string? VolumeKey => !string.IsNullOrWhiteSpace(ResolvedDriveLetter)
+        ? ResolvedDriveLetter
+        : string.IsNullOrWhiteSpace(ResolvedNtDevicePath) ? null : ResolvedNtDevicePath;
+
     public string DriveOrDiskLabel =>
         !string.IsNullOrWhiteSpace(ResolvedDriveLetter)
             ? ResolvedDriveLetter

@@ -17,12 +17,13 @@ internal static class Kernel32Native
 
     public const uint IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = 0x00560000;
     public const uint IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400;
-    public const uint IOCTL_DISK_GET_LENGTH_INFO = 0x0007405C;
+    public const uint IOCTL_DISK_GET_DRIVE_GEOMETRY_EX = 0x000700A0;
 
     public const uint DRIVE_REMOVABLE = 2;
     public const uint DRIVE_FIXED = 3;
     public const uint DRIVE_RAMDISK = 6;
 
+    public const uint PROCESS_TERMINATE = 0x0001;
     public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
     public const uint PROCESS_VM_READ = 0x0010;
     public const uint THREAD_QUERY_LIMITED_INFORMATION = 0x0800;
@@ -157,6 +158,17 @@ internal static class Kernel32Native
         out long lpExitTime,
         out long lpKernelTime,
         out long lpUserTime);
+
+    /// <summary>查询进程是否被系统标记为 critical（终止后会立即触发蓝屏）。</summary>
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsProcessCritical(
+        SafeKernelHandle hProcess,
+        [MarshalAs(UnmanagedType.Bool)] out bool critical);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool TerminateProcess(SafeKernelHandle hProcess, uint uExitCode);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

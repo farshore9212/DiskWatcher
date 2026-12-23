@@ -1,4 +1,5 @@
 using DiskWatcher.Core.Models;
+using DiskWatcher.Core.Services;
 
 namespace DiskWatcher.Core.Interfaces;
 
@@ -17,10 +18,12 @@ public interface IDiskIoMonitor : IDisposable
 {
     bool IsRunning { get; }
     IoEventSource ActiveSource { get; }
+
+    /// <summary>自监听器创建以来各会话累计丢失的 ETW 事件数，重启会话不会归零。</summary>
     long EventsLost { get; }
 
     event Action<DiskIoEvent>? IoEventReceived;
-    event Action<int, string>? ProcessStarted;
+    event Action<ProcessStartRecord>? ProcessStarted;
     event Action<int>? ProcessStopped;
     event Action<int>? ThreadStopped;
     event Action<string>? MonitorError;
@@ -35,8 +38,11 @@ public interface IDiskIoMonitor : IDisposable
 /// </summary>
 public interface IProcessMetadataResolver
 {
+    /// <summary>后台读取到可执行文件的描述后触发，参数依次为映像路径与文件描述。</summary>
+    event Action<string, string>? FileDescriptionResolved;
+
     ProcessIdentity Resolve(int processId, int threadId);
-    void NotifyProcessStarted(int processId, string processName);
+    void NotifyProcessStarted(ProcessStartRecord process);
     void NotifyProcessStopped(int processId);
     void NotifyThreadStopped(int threadId);
     void RefreshServiceCatalog();
@@ -54,6 +60,10 @@ public interface IProcessActionService
 {
     ActionResult OpenFileLocation(string path);
     ActionResult TerminateProcess(ProcessIdentity identity);
+
+    /// <summary>列出当前正在运行、停止或重启指定服务时会被一并停止的依赖服务。</summary>
+    Task<IReadOnlyList<DependentService>> GetActiveDependentServicesAsync(string serviceName, CancellationToken cancellationToken = default);
+
     Task<ActionResult> StopServiceAsync(string serviceName, CancellationToken cancellationToken = default);
     Task<ActionResult> RestartServiceAsync(string serviceName, CancellationToken cancellationToken = default);
 }

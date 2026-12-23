@@ -18,6 +18,11 @@ public sealed record MonitorTarget
     public string? NtDevicePath { get; init; }
     public required string DisplayName { get; init; }
 
+    /// <summary>逻辑卷的吞吐徽章键：优先挂载前缀，无盘符且未挂载的卷使用 NT 设备路径。</summary>
+    public string? VolumeKey => !string.IsNullOrWhiteSpace(DriveLetter)
+        ? DriveLetter
+        : string.IsNullOrWhiteSpace(NtDevicePath) ? null : NtDevicePath;
+
     /// <summary>
     /// 判断两个监控目标是否指向同一块硬盘或同一个卷（用于刷新磁盘列表时避免误清统计）。
     /// </summary>
@@ -96,4 +101,5 @@ public readonly record struct DiskIoEvent(
     string RawFilePath,
     double ElapsedTimeMs,
     ulong FileKey = 0,
-    int HintOwnerProcessId = -1);
+    int HintOwnerProcessId = -1,
+    FileAccessRole HintOwnerRole = FileAccessRole.Unknown);

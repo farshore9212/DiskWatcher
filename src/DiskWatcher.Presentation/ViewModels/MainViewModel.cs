@@ -1,4 +1,3 @@
-using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DiskWatcher.Core.Diagnostics;
@@ -7,7 +6,7 @@ using DiskWatcher.Core.Export;
 using DiskWatcher.Core.Interfaces;
 using DiskWatcher.Core.Models;
 
-namespace DiskWatcher.App.ViewModels;
+namespace DiskWatcher.Presentation.ViewModels;
 
 /// <summary>
 /// 主界面轻量化协调 ViewModel：
@@ -20,8 +19,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly DiskMonitorEngine _engine;
     private readonly IProcessActionService _actionService;
     private readonly DiagnosticsLogBuffer _diagnostics;
-    private readonly Dispatcher _uiDispatcher;
-    private readonly DispatcherTimer _refreshTimer;
+    private readonly IUiScheduler _uiScheduler;
+    private readonly IUiTimer _refreshTimer;
+    private bool _diskRefreshPending;
 
     public DiskSidebarViewModel Sidebar { get; } = new();
     public ProcessTableViewModel Processes { get; } = new();
@@ -33,7 +33,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public Func<string, string?>? PickSaveCsvPath { get; set; }
     public Action<ProcessRowViewModel>? ShowProcessDetails { get; set; }
     public Action<DiagnosticsLogBuffer, long, long>? ShowDiagnostics { get; set; }
-    public Action<string>? CopyToClipboard { get; set; }
+
+    /// <summary>写入剪贴板；剪贴板被其他程序占用等原因导致失败时返回 false。</summary>
+    public Func<string, bool>? CopyToClipboard { get; set; }
     public Action<string>? ApplyThemeMode { get; set; }
 
     [ObservableProperty]
@@ -41,6 +43,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     private bool _isMonitoring;
+
+    /// <summary>正在后台启动、停止监控或切换模式；期间禁用相关操作，避免重复触发。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanChangeSession))]
+    [NotifyCanExecuteChangedFor(nameof(ToggleMonitoringCommand))]
+    private bool _isSessionChanging;
 
     [ObservableProperty]
     private IoEventSource _selectedIoSource = IoEventSource.PhysicalDisk;
@@ -110,18 +118,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private int _themeCycleIndex; // 0=System, 1=Light, 2=Dark
 
+    public bool CanChangeSession => !IsSessionChanging;
+
     public MainViewModel(
         IDiskTopologyProvider topologyProvider,
         DiskMonitorEngine engine,
         IProcessActionService actionService,
         DiagnosticsLogBuffer diagnostics,
-        Dispatcher? uiDispatcher = null)
+        IUiScheduler uiScheduler)
     {
         _topologyProvider = topologyProvider;
         _engine = engine;
         _actionService = actionService;
         _diagnostics = diagnostics;
-        _uiDispatcher = uiDispatcher ?? Dispatcher.CurrentDispatcher;
+        _uiScheduler = uiScheduler;
 
         ActivityLog = new ActivityLogViewModel(
             _engine.LogBuffer,
@@ -142,24 +152,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _engine.MonitorError += OnEngineError;
         _engine.MonitorStoppedUnexpectedly += OnEngineStoppedUnexpectedly;
 
-        _refreshTimer = new DispatcherTimer(DispatcherPriority.Normal, _uiDispatcher)
-        {
-            Interval = TimeSpan.FromSeconds(1)
-        };
-        _refreshTimer.Tick += (_, _) => RefreshUiSnapshot();
+        _refreshTimer = _uiScheduler.CreateTimer(TimeSpan.FromSeconds(1), RefreshUiSnapshot);
     }
 
     public async Task InitializeAsync()
     {
         await RefreshDisksAsync();
-        StartMonitoring();
+        await StartMonitoringAsync();
     }
 
-    [RelayCommand]
+    /// <summary>扫描磁盘拓扑。扫描期间再次请求（例如又插入了一块硬盘）不会丢失，会在本轮结束后补扫一次。</summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
     public async Task RefreshDisksAsync()
     {
         if (Sidebar.IsRefreshing)
         {
+            _diskRefreshPending = true;
             return;
         }
 
@@ -167,11 +175,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         StatusMessage = "正在扫描本机物理硬盘与卷区段...";
         try
         {
-            var disks = await Task.Run(() => _topologyProvider.GetDisks());
-            _engine.UpdateTopology(disks);
-            var target = Sidebar.ApplyDisks(disks);
-            CurrentTargetTitle = target.DisplayName;
-            StatusMessage = $"已发现 {disks.Count} 块物理硬盘（点击左侧任意物理盘、盘符或挂载卷即可单独监控）";
+            do
+            {
+                _diskRefreshPending = false;
+                var disks = await Task.Run(() => _topologyProvider.GetDisks());
+                _engine.UpdateTopology(disks);
+                var target = Sidebar.ApplyDisks(disks);
+                CurrentTargetTitle = target.DisplayName;
+                StatusMessage = $"已发现 {disks.Count} 块物理硬盘（点击左侧任意物理盘、盘符或挂载卷即可单独监控）";
+            }
+            while (_diskRefreshPending);
         }
         catch (Exception ex)
         {
@@ -196,16 +209,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    partial void OnSelectedIoSourceChanged(IoEventSource value)
-    {
-        _engine.SetIoSource(value);
-        ClearUiCountersOnly();
-        IsMonitoring = _engine.IsRunning;
+    partial void OnSelectedIoSourceChanged(IoEventSource value) => _ = SwitchIoSourceAsync(value);
 
-        StatusMessage = value == IoEventSource.LogicalFile
-            ? "当前模式：逻辑文件 I/O（含系统文件缓存读写，适合排查命中内存缓存的读取/写入）"
-            : "当前模式：物理磁盘 I/O（真实硬件落盘读写，低开销且与系统资源监视器一致）";
-    }
+    private Task SwitchIoSourceAsync(IoEventSource source) => ChangeSessionAsync("正在切换监控模式...", async () =>
+    {
+        string? previousError = ErrorBannerMessage;
+        await _engine.SetIoSourceAsync(source);
+        ClearUiCountersOnly();
+
+        // 切换失败时引擎已通过 MonitorError 给出原因，不要覆盖它
+        if (ErrorBannerMessage == previousError)
+        {
+            StatusMessage = source == IoEventSource.LogicalFile
+                ? "当前模式：逻辑文件 I/O（含系统文件缓存读写，适合排查命中内存缓存的读取/写入）"
+                : "当前模式：物理磁盘 I/O（真实硬件落盘读写，低开销且与系统资源监视器一致）";
+        }
+    });
 
     partial void OnIgnoreSelfIoChanged(bool value)
     {
@@ -221,31 +240,69 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    [RelayCommand]
-    private void ToggleMonitoring()
+    [RelayCommand(CanExecute = nameof(CanChangeSession))]
+    private Task ToggleMonitoringAsync() => IsMonitoring ? StopMonitoringAsync() : StartMonitoringAsync();
+
+    public Task StartMonitoringAsync() => ChangeSessionAsync("正在启动监控...", async () =>
     {
-        if (IsMonitoring)
+        ErrorBannerMessage = null;
+        if (await _engine.StartAsync())
         {
-            _refreshTimer.Stop();
-            _engine.Stop();
-            IsMonitoring = false;
-            StatusMessage = "监控已暂停";
+            StatusMessage = $"正在实时监控：{_engine.ActiveTarget.DisplayName}";
         }
-        else
+    });
+
+    private Task StopMonitoringAsync() => ChangeSessionAsync("正在暂停监控...", async () =>
+    {
+        await _engine.StopAsync();
+        StatusMessage = "监控已暂停";
+    });
+
+    /// <summary>执行一次会话变更：会话操作在后台线程运行，结束后按引擎的实际状态同步界面。</summary>
+    private async Task ChangeSessionAsync(string progressMessage, Func<Task> change)
+    {
+        if (IsSessionChanging)
         {
-            StartMonitoring();
+            return;
+        }
+
+        IsSessionChanging = true;
+        StatusMessage = progressMessage;
+        bool succeeded = false;
+        try
+        {
+            await change();
+            succeeded = true;
+        }
+        catch (Exception ex)
+        {
+            _diagnostics.Error("Engine", $"变更监控会话失败：{ex}");
+            ErrorBannerMessage = $"变更监控会话失败：{ex.Message}";
+            StatusMessage = ErrorBannerMessage;
+        }
+        finally
+        {
+            IsSessionChanging = false;
+            SyncMonitoringState();
+        }
+
+        // 会话变更期间用户又选了另一种模式：补做一次切换，保证界面与引擎一致
+        if (succeeded && SelectedIoSource != _engine.ActiveSource)
+        {
+            await SwitchIoSourceAsync(SelectedIoSource);
         }
     }
 
-    public void StartMonitoring()
+    private void SyncMonitoringState()
     {
-        ErrorBannerMessage = null;
-        IsMonitoring = _engine.Start();
-
+        IsMonitoring = _engine.IsRunning;
         if (IsMonitoring)
         {
             _refreshTimer.Start();
-            StatusMessage = $"正在实时监控：{_engine.ActiveTarget.DisplayName}";
+        }
+        else
+        {
+            _refreshTimer.Stop();
         }
     }
 
@@ -342,20 +399,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         StatusMessage = _actionService.OpenFileLocation(target.ExecutablePath).Message;
     }
 
+    /// <summary>
+    /// 打开指定文件所在文件夹。路径为空说明原条目已从列表中移除，此时绝不能改用其他条目的路径，否则会打开错误的文件夹。
+    /// </summary>
     [RelayCommand]
     private void OpenActiveFileFolder(string? filePath)
     {
-        string? path = !string.IsNullOrWhiteSpace(filePath)
-            ? filePath
-            : Processes.SelectedProcess?.PrimaryFilePath;
-
-        if (string.IsNullOrWhiteSpace(path) || path.Contains('<'))
+        if (string.IsNullOrWhiteSpace(filePath) || filePath.Contains('<'))
         {
             StatusMessage = "当前条目暂无具体的文件路径可打开。";
             return;
         }
 
-        StatusMessage = _actionService.OpenFileLocation(path).Message;
+        StatusMessage = _actionService.OpenFileLocation(filePath).Message;
     }
 
     [RelayCommand]
@@ -366,8 +422,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        CopyToClipboard?.Invoke(text);
-        StatusMessage = "已复制到剪贴板。";
+        StatusMessage = CopyToClipboard?.Invoke(text) == true
+            ? "已复制到剪贴板。"
+            : "复制失败：剪贴板正被其他程序占用，请稍后重试。";
     }
 
     [RelayCommand]
@@ -394,7 +451,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         if (!target.CanTerminateProcess)
         {
-            StatusMessage = $"无法终止受保护的系统关键进程：{target.DisplayName}";
+            StatusMessage = target.Identity.IsSharedServiceHost
+                ? $"无法终止 {target.DisplayName}：该进程同时承载多个 Windows 服务（{target.SharedHostServices}），请改用“停止服务”。"
+                : $"无法终止受保护的系统关键进程：{target.DisplayName}";
             return;
         }
 
@@ -402,16 +461,35 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             ? $"确定要强行终止承载服务 \"{target.DisplayName}\" 的进程 {target.ProcessName} (PID {target.ProcessId}) 吗？\n建议优先使用“停止服务”。"
             : $"确定要终止进程 \"{target.DisplayName}\" (PID {target.ProcessId}) 吗？\n未保存的数据可能会丢失。";
 
+        // 确认框打开期间该行仍会刷新，必须终止用户确认时看到的那个进程
+        var identity = target.Identity;
         if (ConfirmAction is not null && !ConfirmAction("确认终止进程", prompt))
         {
             return;
         }
 
-        StatusMessage = _actionService.TerminateProcess(target.Identity).Message;
+        StatusMessage = _actionService.TerminateProcess(identity).Message;
     }
 
     [RelayCommand]
-    private async Task StopServiceAsync(ProcessRowViewModel? row)
+    private Task StopServiceAsync(ProcessRowViewModel? row) => ControlServiceAsync(
+        row,
+        "停止",
+        dependents => $"以下正在运行的服务依赖它，将一并停止：\n{dependents}",
+        serviceName => _actionService.StopServiceAsync(serviceName));
+
+    [RelayCommand]
+    private Task RestartServiceAsync(ProcessRowViewModel? row) => ControlServiceAsync(
+        row,
+        "重启",
+        dependents => $"以下正在运行的服务依赖它，将先停止、重启完成后再自动恢复：\n{dependents}",
+        serviceName => _actionService.RestartServiceAsync(serviceName));
+
+    private async Task ControlServiceAsync(
+        ProcessRowViewModel? row,
+        string action,
+        Func<string, string> describeDependents,
+        Func<string, Task<ActionResult>> operation)
     {
         var target = row ?? Processes.SelectedProcess;
         if (target is null || !target.CanControlService || string.IsNullOrWhiteSpace(target.ServiceName))
@@ -420,67 +498,63 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (ConfirmAction is not null &&
-            !ConfirmAction("确认停止 Windows 服务", $"确定要停止 Windows 服务 \"{target.DisplayName}\" ({target.ServiceName}) 吗？"))
+        string serviceName = target.ServiceName;
+        string prompt = $"确定要{action} Windows 服务 \"{target.DisplayName}\" ({serviceName}) 吗？";
+        try
+        {
+            var dependents = await _actionService.GetActiveDependentServicesAsync(serviceName);
+            if (dependents.Count > 0)
+            {
+                string list = string.Join('\n', dependents.Select(d => $"  • {d.DisplayName} ({d.ServiceName})"));
+                prompt += $"\n\n{describeDependents(list)}";
+            }
+        }
+        catch (Exception ex)
+        {
+            _diagnostics.Error("Actions", $"查询服务 {serviceName} 的依赖关系失败：{ex.Message}");
+            StatusMessage = $"无法确认哪些服务依赖 {serviceName}，已取消{action}：{ex.Message}";
+            return;
+        }
+
+        if (ConfirmAction is not null && !ConfirmAction($"确认{action} Windows 服务", prompt))
         {
             return;
         }
 
-        StatusMessage = $"正在停止服务 {target.ServiceName}...";
-        var result = await _actionService.StopServiceAsync(target.ServiceName);
-        _engine.RefreshServiceCatalog();
-        StatusMessage = result.Message;
-    }
-
-    [RelayCommand]
-    private async Task RestartServiceAsync(ProcessRowViewModel? row)
-    {
-        var target = row ?? Processes.SelectedProcess;
-        if (target is null || !target.CanControlService || string.IsNullOrWhiteSpace(target.ServiceName))
-        {
-            StatusMessage = "当前选中的条目不是可独立控制的单个 Windows 服务。";
-            return;
-        }
-
-        if (ConfirmAction is not null &&
-            !ConfirmAction("确认重启 Windows 服务", $"确定要重启 Windows 服务 \"{target.DisplayName}\" ({target.ServiceName}) 吗？"))
-        {
-            return;
-        }
-
-        StatusMessage = $"正在重启服务 {target.ServiceName}...";
-        var result = await _actionService.RestartServiceAsync(target.ServiceName);
-        _engine.RefreshServiceCatalog();
+        StatusMessage = $"正在{action}服务 {serviceName}...";
+        var result = await operation(serviceName);
+        await Task.Run(_engine.RefreshServiceCatalog);
         StatusMessage = result.Message;
     }
 
     private void OnEngineError(string message)
     {
-        _uiDispatcher.BeginInvoke(() =>
+        _uiScheduler.Post(() =>
         {
             ErrorBannerMessage = message;
-            IsMonitoring = _engine.IsRunning;
-            if (!IsMonitoring)
-            {
-                _refreshTimer.Stop();
-            }
             StatusMessage = message;
+            SyncMonitoringState();
         });
     }
 
     private void OnEngineStoppedUnexpectedly(string reason)
     {
-        _uiDispatcher.BeginInvoke(() =>
+        _uiScheduler.Post(() =>
         {
-            _refreshTimer.Stop();
-            IsMonitoring = false;
             ErrorBannerMessage = reason;
             StatusMessage = reason;
+            SyncMonitoringState();
         });
     }
 
     private void RefreshUiSnapshot()
     {
+        // 会话切换期间暂不取快照，避免把切换过程中的空档记入历史曲线
+        if (IsSessionChanging)
+        {
+            return;
+        }
+
         var snapshot = _engine.TakeSnapshot(DateTimeOffset.UtcNow);
 
         TotalReadBytesPerSec = snapshot.TotalReadBytesPerSec;
@@ -503,7 +577,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Sidebar.UpdateBadges(snapshot);
         Processes.ApplySnapshot(snapshot.Processes);
 
-        if (ActivityLog.IsAutoRefresh && SelectedTabIndex == 1)
+        if (ActivityLog.IsAutoRefresh && !ActivityLog.IsContextMenuOpen && SelectedTabIndex == 1)
         {
             ActivityLog.Refresh();
         }

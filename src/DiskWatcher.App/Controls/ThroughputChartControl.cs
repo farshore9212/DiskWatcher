@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using DiskWatcher.Core.Charting;
 using DiskWatcher.Core.Formatting;
 using DiskWatcher.Core.Models;
 
@@ -11,6 +12,7 @@ namespace DiskWatcher.App.Controls;
 /// 零临时数组分配的高性能 WPF 矢量实时读写速率折线/面积图控件：
 /// - 双通道显示读取（Fluent 蓝）与写入（Fluent 琥珀橙）；
 /// - 支持线性刻度与对数刻度切换（避免偶发单秒大峰值压扁其余时段波形）；
+/// - 横轴按采样时间戳定位，暂停或停顿期间显示为断开；
 /// - 支持 60 秒 / 5 分钟窗口及鼠标悬停十字线查看精确读数，所有画刷与画笔均冻结缓存。
 /// </summary>
 public sealed class ThroughputChartControl : FrameworkElement
@@ -146,6 +148,9 @@ public sealed class ThroughputChartControl : FrameworkElement
             return;
         }
 
+        // WPF 只对绘制过的区域做命中测试；铺一层透明底，鼠标停在曲线以外的空白处也能触发悬停读数
+        dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, width, height));
+
         const double leftPad = 72;
         const double rightPad = 14;
         const double topPad = 12;
@@ -158,26 +163,16 @@ public sealed class ThroughputChartControl : FrameworkElement
         double plotBottom = plotTop + plotHeight;
 
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        int windowCount = Math.Max(10, WindowSeconds);
+        int windowSeconds = Math.Max(10, WindowSeconds);
         bool logScale = UseLogScale;
 
-        var allPoints = Points;
-        int totalCount = allPoints?.Count ?? 0;
-        int take = Math.Min(totalCount, windowCount);
-        int startIndex = totalCount - take;
+        var points = Points ?? [];
+        int startIndex = ThroughputTimeline.FindWindowStart(points, windowSeconds);
 
         double maxObserved = 0;
-        if (allPoints is not null)
+        for (int i = startIndex; i < points.Count; i++)
         {
-            for (int i = 0; i < take; i++)
-            {
-                var pt = allPoints[startIndex + i];
-                double peak = Math.Max(pt.ReadBytesPerSec, pt.WriteBytesPerSec);
-                if (peak > maxObserved)
-                {
-                    maxObserved = peak;
-                }
-            }
+            maxObserved = Math.Max(maxObserved, Math.Max(points[i].ReadBytesPerSec, points[i].WriteBytesPerSec));
         }
 
         double yMax = ComputeNiceCeiling(maxObserved);
@@ -201,87 +196,95 @@ public sealed class ThroughputChartControl : FrameworkElement
         }
 
         // 横轴时间标尺
-        string leftAxisText = windowCount >= 60 ? $"-{windowCount / 60} 分钟" : $"-{windowCount} 秒";
+        string leftAxisText = windowSeconds >= 60 ? $"-{windowSeconds / 60} 分钟" : $"-{windowSeconds} 秒";
         string scaleSuffix = logScale ? "（对数刻度）" : string.Empty;
         var leftTimeFt = new FormattedText(leftAxisText + scaleSuffix, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, ChartTypeface, 10, LabelBrush, dpi);
         var rightTimeFt = new FormattedText("现在", CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, ChartTypeface, 10, LabelBrush, dpi);
         dc.DrawText(leftTimeFt, new Point(plotLeft, plotBottom + 4));
         dc.DrawText(rightTimeFt, new Point(plotLeft + plotWidth - rightTimeFt.Width, plotBottom + 4));
 
-        if (allPoints is null || take == 0)
+        if (points.Count == 0)
         {
             var emptyFt = new FormattedText("等待监控数据...", CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, ChartTypeface, 12, LabelBrush, dpi);
             dc.DrawText(emptyFt, new Point(plotLeft + (plotWidth - emptyFt.Width) / 2, plotTop + (plotHeight - emptyFt.Height) / 2));
             return;
         }
 
-        // 将采样点右对齐到时间窗口右侧（最新点在最右边）
-        double xStep = plotWidth / Math.Max(1, windowCount - 1);
-        int offsetSlots = windowCount - take;
+        var plot = new PlotArea(plotLeft, plotBottom, plotWidth, plotHeight, yMax, logScale, logMax, points[^1].TimestampUtc, windowSeconds);
 
-        DrawSeries(dc, allPoints, startIndex, take, offsetSlots, xStep, plotLeft, plotBottom, plotHeight, yMax, logScale, logMax, isWrite: false, ReadAreaBrush, ReadPen);
-        DrawSeries(dc, allPoints, startIndex, take, offsetSlots, xStep, plotLeft, plotBottom, plotHeight, yMax, logScale, logMax, isWrite: true, WriteAreaBrush, WritePen);
+        for (int segmentStart = startIndex; segmentStart < points.Count;)
+        {
+            int segmentEnd = ThroughputTimeline.FindSegmentEnd(points, segmentStart);
+            DrawSegment(dc, points, segmentStart, segmentEnd, in plot, isWrite: false, ReadAreaBrush, ReadPen);
+            DrawSegment(dc, points, segmentStart, segmentEnd, in plot, isWrite: true, WriteAreaBrush, WritePen);
+            segmentStart = segmentEnd;
+        }
 
         // 鼠标悬停十字线与精确读数浮层
         if (_hoverPosition is { } hover &&
             hover.X >= plotLeft && hover.X <= plotLeft + plotWidth &&
             hover.Y >= plotTop && hover.Y <= plotBottom)
         {
-            int slotIndex = (int)Math.Round((hover.X - plotLeft) / xStep);
-            int pointOffset = slotIndex - offsetSlots;
-            if (pointOffset >= 0 && pointOffset < take)
+            int nearest = ThroughputTimeline.FindNearest(points, windowSeconds, (hover.X - plotLeft) / plotWidth);
+            if (nearest >= 0)
             {
-                var pt = allPoints[startIndex + pointOffset];
-                double x = plotLeft + slotIndex * xStep;
-                double yRead = MapY(pt.ReadBytesPerSec, plotBottom, plotHeight, yMax, logScale, logMax);
-                double yWrite = MapY(pt.WriteBytesPerSec, plotBottom, plotHeight, yMax, logScale, logMax);
+                var pt = points[nearest];
+                double x = plot.MapX(pt.TimestampUtc);
 
                 dc.DrawLine(CrosshairPen, new Point(x, plotTop), new Point(x, plotBottom));
-                dc.DrawEllipse(ReadDotBrush, null, new Point(x, yRead), 3.5, 3.5);
-                dc.DrawEllipse(WriteDotBrush, null, new Point(x, yWrite), 3.5, 3.5);
+                dc.DrawEllipse(ReadDotBrush, null, new Point(x, plot.MapY(pt.ReadBytesPerSec)), 3.5, 3.5);
+                dc.DrawEllipse(WriteDotBrush, null, new Point(x, plot.MapY(pt.WriteBytesPerSec)), 3.5, 3.5);
 
                 DrawHoverTooltip(dc, pt, x, plotTop, plotLeft, plotWidth, dpi);
             }
         }
     }
 
-    private static double MapY(double value, double plotBottom, double plotHeight, double yMax, bool logScale, double logMax)
+    /// <summary>绘图区的坐标映射：横轴按时间戳，纵轴按线性或对数刻度。</summary>
+    private readonly record struct PlotArea(
+        double Left,
+        double Bottom,
+        double Width,
+        double Height,
+        double YMax,
+        bool LogScale,
+        double LogMax,
+        DateTimeOffset Latest,
+        int WindowSeconds)
     {
-        if (value <= 0)
+        public double MapX(DateTimeOffset timestamp) =>
+            Left + ThroughputTimeline.GetPosition(timestamp, Latest, WindowSeconds) * Width;
+
+        public double MapY(double value)
         {
-            return plotBottom;
+            if (value <= 0)
+            {
+                return Bottom;
+            }
+
+            double ratio = LogScale
+                ? Math.Clamp(Math.Log10(value + 1.0) / LogMax, 0, 1)
+                : Math.Clamp(value / YMax, 0, 1);
+
+            return Bottom - ratio * Height;
         }
-
-        double ratio = logScale
-            ? Math.Clamp(Math.Log10(value + 1.0) / logMax, 0, 1)
-            : Math.Clamp(value / yMax, 0, 1);
-
-        return plotBottom - ratio * plotHeight;
     }
 
-    private static void DrawSeries(
+    /// <summary>绘制一段连续无断档的采样；孤立的单个采样点画成圆点。</summary>
+    private static void DrawSegment(
         DrawingContext dc,
-        IReadOnlyList<ThroughputPoint> allPoints,
-        int startIndex,
-        int count,
-        int offsetSlots,
-        double xStep,
-        double plotLeft,
-        double plotBottom,
-        double plotHeight,
-        double yMax,
-        bool logScale,
-        double logMax,
+        IReadOnlyList<ThroughputPoint> points,
+        int start,
+        int end,
+        in PlotArea plot,
         bool isWrite,
         Brush areaBrush,
         Pen linePen)
     {
-        if (count == 1)
+        var first = MapPoint(points[start], in plot, isWrite);
+        if (end - start == 1)
         {
-            double x = plotLeft + offsetSlots * xStep;
-            double val = isWrite ? allPoints[startIndex].WriteBytesPerSec : allPoints[startIndex].ReadBytesPerSec;
-            double y = MapY(val, plotBottom, plotHeight, yMax, logScale, logMax);
-            dc.DrawEllipse(linePen.Brush, null, new Point(x, y), 2.5, 2.5);
+            dc.DrawEllipse(linePen.Brush, null, first, 2.5, 2.5);
             return;
         }
 
@@ -291,28 +294,19 @@ public sealed class ThroughputChartControl : FrameworkElement
         using (var lineCtx = lineGeo.Open())
         using (var areaCtx = areaGeo.Open())
         {
-            double firstX = plotLeft + offsetSlots * xStep;
-            double firstVal = isWrite ? allPoints[startIndex].WriteBytesPerSec : allPoints[startIndex].ReadBytesPerSec;
-            double firstY = MapY(firstVal, plotBottom, plotHeight, yMax, logScale, logMax);
+            lineCtx.BeginFigure(first, isFilled: false, isClosed: false);
+            areaCtx.BeginFigure(new Point(first.X, plot.Bottom), isFilled: true, isClosed: true);
+            areaCtx.LineTo(first, isStroked: false, isSmoothJoin: false);
 
-            lineCtx.BeginFigure(new Point(firstX, firstY), isFilled: false, isClosed: false);
-            areaCtx.BeginFigure(new Point(firstX, plotBottom), isFilled: true, isClosed: true);
-            areaCtx.LineTo(new Point(firstX, firstY), isStroked: false, isSmoothJoin: false);
-
-            double lastX = firstX;
-            for (int i = 1; i < count; i++)
+            var last = first;
+            for (int i = start + 1; i < end; i++)
             {
-                var pt = allPoints[startIndex + i];
-                double x = plotLeft + (offsetSlots + i) * xStep;
-                double val = isWrite ? pt.WriteBytesPerSec : pt.ReadBytesPerSec;
-                double y = MapY(val, plotBottom, plotHeight, yMax, logScale, logMax);
-                var p = new Point(x, y);
-                lineCtx.LineTo(p, isStroked: true, isSmoothJoin: true);
-                areaCtx.LineTo(p, isStroked: false, isSmoothJoin: true);
-                lastX = x;
+                last = MapPoint(points[i], in plot, isWrite);
+                lineCtx.LineTo(last, isStroked: true, isSmoothJoin: true);
+                areaCtx.LineTo(last, isStroked: false, isSmoothJoin: true);
             }
 
-            areaCtx.LineTo(new Point(lastX, plotBottom), isStroked: false, isSmoothJoin: false);
+            areaCtx.LineTo(new Point(last.X, plot.Bottom), isStroked: false, isSmoothJoin: false);
         }
 
         lineGeo.Freeze();
@@ -320,6 +314,9 @@ public sealed class ThroughputChartControl : FrameworkElement
         dc.DrawGeometry(areaBrush, null, areaGeo);
         dc.DrawGeometry(null, linePen, lineGeo);
     }
+
+    private static Point MapPoint(ThroughputPoint point, in PlotArea plot, bool isWrite) =>
+        new(plot.MapX(point.TimestampUtc), plot.MapY(isWrite ? point.WriteBytesPerSec : point.ReadBytesPerSec));
 
     private static void DrawHoverTooltip(
         DrawingContext dc,

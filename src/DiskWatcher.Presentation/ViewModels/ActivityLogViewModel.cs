@@ -5,7 +5,7 @@ using DiskWatcher.Core.Aggregation;
 using DiskWatcher.Core.Export;
 using DiskWatcher.Core.Models;
 
-namespace DiskWatcher.App.ViewModels;
+namespace DiskWatcher.Presentation.ViewModels;
 
 /// <summary>
 /// 历史活动日志 Tab 子 ViewModel：负责日志过滤、按需刷新与异步 CSV 导出。
@@ -31,6 +31,9 @@ public sealed partial class ActivityLogViewModel : ObservableObject
 
     [ObservableProperty]
     private bool _isAutoRefresh = true;
+
+    /// <summary>右键菜单打开期间由视图置为 true，此时暂停自动刷新，保证菜单命令始终作用于用户点中的那一条。</summary>
+    public bool IsContextMenuOpen { get; set; }
 
     public ActivityLogViewModel(
         ActivityLogBuffer logBuffer,
@@ -74,10 +77,45 @@ public sealed partial class ActivityLogViewModel : ObservableObject
             categoryFilter: catFilter,
             operationFilter: opFilter);
 
-        VisibleLogs.Clear();
+        SyncVisibleLogs(latest);
+    }
+
+    /// <summary>
+    /// 原地差分更新列表，仍在结果中的条目保持不动，从而保留选中项与滚动位置。两个列表都按序号严格倒序，因此一趟归并即可完成。
+    /// </summary>
+    private void SyncVisibleLogs(IReadOnlyList<ActivityLogEntry> latest)
+    {
+        // 筛选条件变化或高 IOPS 下两批日志可能毫无交集，此时整体重建比逐条增删更快
+        if (VisibleLogs.Count == 0 || latest.Count == 0 || latest[^1].Sequence > VisibleLogs[0].Sequence)
+        {
+            VisibleLogs.Clear();
+            for (int i = 0; i < latest.Count; i++)
+            {
+                VisibleLogs.Add(latest[i]);
+            }
+            return;
+        }
+
+        int position = 0;
         for (int i = 0; i < latest.Count; i++)
         {
-            VisibleLogs.Add(latest[i]);
+            var entry = latest[i];
+            while (position < VisibleLogs.Count && VisibleLogs[position].Sequence > entry.Sequence)
+            {
+                VisibleLogs.RemoveAt(position);
+            }
+
+            if (position >= VisibleLogs.Count || VisibleLogs[position].Sequence != entry.Sequence)
+            {
+                VisibleLogs.Insert(position, entry);
+            }
+
+            position++;
+        }
+
+        while (VisibleLogs.Count > position)
+        {
+            VisibleLogs.RemoveAt(VisibleLogs.Count - 1);
         }
     }
 

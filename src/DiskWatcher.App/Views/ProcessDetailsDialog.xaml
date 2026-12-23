@@ -58,6 +58,7 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
                 <TextBlock Grid.Row="0" Grid.Column="0" Text="进程名 / PID：" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3" />
@@ -112,6 +113,14 @@
                            TextWrapping="Wrap"
                            Margin="0,3"
                            Visibility="{Binding FileDescription, Converter={StaticResource NullToVisibilityConverter}}" />
+
+                <TextBlock Grid.Row="5" Grid.Column="0" Text="同宿主服务：" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3"
+                           Visibility="{Binding SharedHostServices, Converter={StaticResource NullToVisibilityConverter}}" />
+                <TextBlock Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="2"
+                           Text="{Binding SharedHostServices}"
+                           TextWrapping="Wrap"
+                           Margin="0,3"
+                           Visibility="{Binding SharedHostServices, Converter={StaticResource NullToVisibilityConverter}}" />
             </Grid>
         </Border>
 
@@ -153,7 +162,7 @@
                           RowHeight="28">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="文件路径" Binding="{Binding FilePath}" Width="*" ElementStyle="{StaticResource GridCellTextStyle}" />
-                        <DataGridTextColumn Header="关联写入方线索" Binding="{Binding AttributedOwnerHint}" Width="165" ElementStyle="{StaticResource GridCellTextStyle}" />
+                        <DataGridTextColumn Header="关联进程线索" Binding="{Binding AttributedOwnerHint}" Width="165" ElementStyle="{StaticResource GridCellTextStyle}" />
                         <DataGridTextColumn Header="累计读取" Binding="{Binding ReadBytes, Converter={StaticResource BytesSizeConverter}}" Width="90" ElementStyle="{StaticResource GridCellRightTextStyle}" />
                         <DataGridTextColumn Header="累计写入" Binding="{Binding WriteBytes, Converter={StaticResource BytesSizeConverter}}" Width="90" ElementStyle="{StaticResource GridCellRightTextStyle}" />
                         <DataGridTextColumn Header="最后活跃" Binding="{Binding LastActiveUtc, Converter={StaticResource LocalTimeConverter}}" Width="90" ElementStyle="{StaticResource GridCellRightTextStyle}" />

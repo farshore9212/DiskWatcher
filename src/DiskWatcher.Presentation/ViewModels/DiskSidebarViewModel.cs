@@ -3,7 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using DiskWatcher.Core.Formatting;
 using DiskWatcher.Core.Models;
 
-namespace DiskWatcher.App.ViewModels;
+namespace DiskWatcher.Presentation.ViewModels;
 
 /// <summary>
 /// 左侧物理硬盘与逻辑卷导航栏子 ViewModel：负责构建树形列表、保持选中目标不误重置以及更新各盘实时吞吐徽章。
@@ -125,8 +125,8 @@ public sealed partial class DiskSidebarViewModel : ObservableObject
                     else
                         nav.UpdateTraffic(0, 0);
                     break;
-                case MonitorTargetKind.Volume when !string.IsNullOrWhiteSpace(nav.Target.DriveLetter):
-                    if (snapshot.VolumeBadges.TryGetValue(nav.Target.DriveLetter, out var vBadge))
+                case MonitorTargetKind.Volume when nav.Target.VolumeKey is { } volumeKey:
+                    if (snapshot.VolumeBadges.TryGetValue(volumeKey, out var vBadge))
                         nav.UpdateTraffic(vBadge.ReadBytesPerSec, vBadge.WriteBytesPerSec);
                     else
                         nav.UpdateTraffic(0, 0);

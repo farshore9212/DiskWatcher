@@ -352,7 +352,7 @@ public sealed class WindowsDiskTopologyProvider : IDiskTopologyProvider
     {
         string devicePath = $@"\\.\PhysicalDrive{diskNumber}";
 
-        // 优先以 access=0 打开查询设备描述符（不惊醒休眠机械硬盘）
+        // 描述符与容量查询都只需要 access=0，不请求读权限，避免惊醒休眠的机械硬盘
         using var metaHandle = OpenDeviceHandle(devicePath, preferredAccess: 0, fallbackAccess: Kernel32Native.GENERIC_READ);
         if (metaHandle is null || metaHandle.IsInvalid)
         {
@@ -360,17 +360,7 @@ public sealed class WindowsDiskTopologyProvider : IDiskTopologyProvider
         }
 
         var (model, serial, busType) = QueryStorageDeviceDescriptor(metaHandle);
-        long sizeBytes = QueryDiskLength(metaHandle);
-
-        // 仅在 access=0 拿不到容量时，才以 GENERIC_READ 回退查询一次长度
-        if (sizeBytes <= 0)
-        {
-            using var readHandle = OpenDeviceHandle(devicePath, preferredAccess: Kernel32Native.GENERIC_READ, fallbackAccess: 0);
-            if (readHandle is not null && !readHandle.IsInvalid)
-            {
-                sizeBytes = QueryDiskLength(readHandle);
-            }
-        }
+        long sizeBytes = QueryDiskSize(metaHandle);
 
         return new PhysicalDiskProbe(model, serial, busType, sizeBytes);
     }
@@ -430,22 +420,30 @@ public sealed class WindowsDiskTopologyProvider : IDiskTopologyProvider
         }
     }
 
-    private static long QueryDiskLength(SafeFileHandle handle)
+    /// <summary>
+    /// 通过 DISK_GEOMETRY_EX 读取容量。IOCTL_DISK_GET_LENGTH_INFO 要求读权限，这里特意不用它。
+    /// </summary>
+    private static long QueryDiskSize(SafeFileHandle handle)
     {
-        IntPtr outBuf = Marshal.AllocHGlobal(sizeof(long));
+        const int diskSizeOffset = 24; // 紧跟在 24 字节的 DISK_GEOMETRY 之后
+        const int outSize = 256;       // 结构尾部还带有变长的分区与检测信息
+
+        IntPtr outBuf = Marshal.AllocHGlobal(outSize);
         try
         {
             bool ok = Kernel32Native.DeviceIoControl(
                 handle,
-                Kernel32Native.IOCTL_DISK_GET_LENGTH_INFO,
+                Kernel32Native.IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,
                 IntPtr.Zero,
                 0,
                 outBuf,
-                sizeof(long),
+                outSize,
                 out uint bytesReturned,
                 IntPtr.Zero);
 
-            return ok && bytesReturned >= sizeof(long) ? Marshal.ReadInt64(outBuf) : 0;
+            return ok && bytesReturned >= diskSizeOffset + sizeof(long)
+                ? Marshal.ReadInt64(outBuf, diskSizeOffset)
+                : 0;
         }
         finally
         {

@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:DiskWatcher.App.Controls"
-        xmlns:vm="clr-namespace:DiskWatcher.App.ViewModels"
+        xmlns:vm="clr-namespace:DiskWatcher.Presentation.ViewModels;assembly=DiskWatcher.Presentation"
         Title="DiskWatcher — Windows 硬盘实时读写监控"
         Icon="pack://application:,,,/Assets/DiskWatcher.ico"
         Topmost="{Binding IsTopmost, Mode=OneWay}"
@@ -207,6 +207,7 @@
                                 Margin="0,0,6,0" />
 
                         <ComboBox SelectedIndex="{Binding SelectedIoSource, Mode=TwoWay, Converter={StaticResource EnumToIntConverter}}"
+                                  IsEnabled="{Binding CanChangeSession}"
                                   Width="168"
                                   VerticalAlignment="Center"
                                   Margin="0,0,8,0"
@@ -584,6 +585,8 @@
                                                     Visibility="{Binding Processes.SelectedProcess.CanControlService, Converter={StaticResource BoolToVisibilityConverter}}"
                                                     Margin="0,0,6,0" />
                                             <Button Content="终止进程"
+                                                    ToolTip="系统关键进程与同时承载多个服务的共享宿主不允许直接终止"
+                                                    ToolTipService.ShowOnDisabled="True"
                                                     Style="{StaticResource CompactButtonStyle}"
                                                     Foreground="{StaticResource DangerAccentBrush}"
                                                     Command="{Binding TerminateProcessCommand}"
@@ -593,7 +596,7 @@
                                     </DockPanel>
 
                                     <Grid>
-                                        <TextBlock Text="在上方列表选中任意应用或 Windows 服务，可查看其正在该硬盘上读写的全部具体文件路径及字节统计；选中 System (PID 4) 时还将展示关联写入进程线索。"
+                                        <TextBlock Text="在上方列表选中任意应用或 Windows 服务，可查看其正在该硬盘上读写的全部具体文件路径及字节统计；选中 System (PID 4) 时还将展示关联进程线索。"
                                                    HorizontalAlignment="Center"
                                                    VerticalAlignment="Center"
                                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
@@ -623,7 +626,7 @@
                                             </DataGrid.ContextMenu>
                                             <DataGrid.Columns>
                                                 <DataGridTextColumn Header="正在读写的具体文件路径" Binding="{Binding FilePath}" Width="*" ElementStyle="{StaticResource GridCellTextStyle}" />
-                                                <DataGridTextColumn Header="关联写入方线索" Binding="{Binding AttributedOwnerHint}" Width="165" ElementStyle="{StaticResource GridCellTextStyle}" />
+                                                <DataGridTextColumn Header="关联进程线索" Binding="{Binding AttributedOwnerHint}" Width="165" ElementStyle="{StaticResource GridCellTextStyle}" />
                                                 <DataGridTextColumn Header="累计读取" Binding="{Binding ReadBytes, Converter={StaticResource BytesSizeConverter}}" Width="90" ElementStyle="{StaticResource GridCellRightTextStyle}" />
                                                 <DataGridTextColumn Header="累计写入" Binding="{Binding WriteBytes, Converter={StaticResource BytesSizeConverter}}" Width="90" ElementStyle="{StaticResource GridCellRightTextStyle}" />
                                                 <DataGridTextColumn Header="读次数" Binding="{Binding ReadOps}" Width="66" ElementStyle="{StaticResource GridCellRightTextStyle}" />
@@ -685,7 +688,7 @@
                                       RowHeight="28"
                                       PreviewMouseRightButtonDown="OnDataGridPreviewMouseRightButtonDown">
                                 <DataGrid.ContextMenu>
-                                    <ContextMenu>
+                                    <ContextMenu Opened="OnLogsContextMenuOpened" Closed="OnLogsContextMenuClosed">
                                         <MenuItem Header="打开文件所在文件夹"
                                                   Command="{Binding PlacementTarget.Tag.OpenActiveFileFolderCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                   CommandParameter="{Binding PlacementTarget.SelectedItem.FilePath, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />

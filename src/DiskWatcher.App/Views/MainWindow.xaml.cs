@@ -5,7 +5,8 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
-using DiskWatcher.App.ViewModels;
+using DiskWatcher.App.Infrastructure;
+using DiskWatcher.Presentation.ViewModels;
 using Microsoft.Win32;
 
 namespace DiskWatcher.App.Views;
@@ -54,7 +55,7 @@ public partial class MainWindow : Window
 
         viewModel.ShowProcessDetails = row =>
         {
-            var dlg = new ProcessDetailsDialog(row, r => viewModel.OpenExecutableFolderCommand.Execute(r))
+            var dlg = new ProcessDetailsDialog(row, viewModel)
             {
                 Owner = this
             };
@@ -70,17 +71,7 @@ public partial class MainWindow : Window
             dlg.ShowDialog();
         };
 
-        viewModel.CopyToClipboard = text =>
-        {
-            try
-            {
-                Clipboard.SetText(text);
-            }
-            catch
-            {
-                // 剪贴板短暂被占用时安全忽略
-            }
-        };
+        viewModel.CopyToClipboard = ClipboardHelper.TrySetText;
 
         viewModel.ApplyThemeMode = ApplyFluentThemeMode;
     }
@@ -178,6 +169,10 @@ public partial class MainWindow : Window
             row.Focus();
         }
     }
+
+    private void OnLogsContextMenuOpened(object sender, RoutedEventArgs e) => _viewModel.ActivityLog.IsContextMenuOpen = true;
+
+    private void OnLogsContextMenuClosed(object sender, RoutedEventArgs e) => _viewModel.ActivityLog.IsContextMenuOpen = false;
 
     private void OnProcessGridMouseDoubleClick(object sender, MouseButtonEventArgs e)
     {

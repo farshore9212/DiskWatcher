@@ -3,7 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using DiskWatcher.Core.Aggregation;
 using DiskWatcher.Core.Models;
 
-namespace DiskWatcher.App.ViewModels;
+namespace DiskWatcher.Presentation.ViewModels;
 
 public enum CategoryFilterOption
 {

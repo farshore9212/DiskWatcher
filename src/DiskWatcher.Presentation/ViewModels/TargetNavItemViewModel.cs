@@ -2,7 +2,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using DiskWatcher.Core.Formatting;
 using DiskWatcher.Core.Models;
 
-namespace DiskWatcher.App.ViewModels;
+namespace DiskWatcher.Presentation.ViewModels;
 
 /// <summary>
 /// 左侧硬盘/逻辑卷导航项（支持实时吞吐徽章原地刷新）。
