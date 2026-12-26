@@ -86,6 +86,15 @@ internal sealed class FakeResolver : IProcessMetadataResolver
     public void RefreshServiceCatalog() { }
 }
 
+/// <summary>由测试推进的时钟。</summary>
+internal sealed class ManualTimeProvider : TimeProvider
+{
+    private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    public override DateTimeOffset GetUtcNow() => _now;
+    public void Advance(TimeSpan by) => _now += by;
+}
+
 internal static class SampleData
 {
     /// <summary>1 号盘：D: 卷占 [0, 10M)，无盘符卷占 [10M, 20M)。</summary>

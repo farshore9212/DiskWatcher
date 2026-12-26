@@ -50,6 +50,8 @@ public sealed partial class TrafficOverviewViewModel : ObservableObject
     [ObservableProperty]
     private bool _isChartExpanded = true;
 
+    private MetricsSnapshot? _latest;
+
     /// <summary>有读写未能计入统计，实际值会高于显示的数值。</summary>
     public bool HasDroppedEvents => EtwEventsLost > 0 || QueueDroppedEvents > 0;
 
@@ -66,11 +68,23 @@ public sealed partial class TrafficOverviewViewModel : ObservableObject
         EtwEventsLost = snapshot.EtwEventsLost;
         QueueDroppedEvents = snapshot.QueueDroppedEvents;
 
+        _latest = snapshot;
         if (IsChartExpanded)
         {
-            ChartPoints = snapshot.History;
+            UpdateChartPoints();
         }
     }
+
+    partial void OnChartWindowSecondsChanged(int value) => UpdateChartPoints();
+
+    partial void OnIsChartExpandedChanged(bool value) => UpdateChartPoints();
+
+    private void UpdateChartPoints() => ChartPoints = (ChartWindowSeconds switch
+    {
+        <= 300 => _latest?.History,
+        <= 3600 => _latest?.LastHour,
+        _ => _latest?.LastDay
+    }) ?? [];
 
     /// <summary>数值归零并清空曲线；曲线的显示选项保持不变。</summary>
     public void Clear()
@@ -85,6 +99,7 @@ public sealed partial class TrafficOverviewViewModel : ObservableObject
         TotalCapturedEvents = 0;
         EtwEventsLost = 0;
         QueueDroppedEvents = 0;
+        _latest = null;
         ChartPoints = [];
     }
 }

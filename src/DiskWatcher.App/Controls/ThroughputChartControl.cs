@@ -148,11 +148,12 @@ public sealed class ThroughputChartControl : FrameworkElement
             chart._text = null;
         });
 
+    /// <summary>只有恰好多出一个采样时才平移曲线；切换时间范围，或只是更新了末尾尚未满时长的采样，都应直接换成新画面。</summary>
     private static void OnPointsChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) =>
         ((ThroughputChartControl)d)._hasNewSample =
             e.OldValue is IReadOnlyList<ThroughputPoint> { Count: > 0 } before &&
             e.NewValue is IReadOnlyList<ThroughputPoint> { Count: > 1 } after &&
-            after[^1].TimestampUtc > before[^1].TimestampUtc;
+            after[^2].TimestampUtc == before[^1].TimestampUtc;
 
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
@@ -190,11 +191,11 @@ public sealed class ThroughputChartControl : FrameworkElement
         {
             var palette = _palette ??= new ChartPalette(this);
             var points = Points ?? [];
-            int windowSeconds = Math.Max(10, WindowSeconds);
-            int windowStart = ThroughputTimeline.FindWindowStart(points, windowSeconds);
+            var window = HistoryWindow.FromSeconds(WindowSeconds);
+            int windowStart = ThroughputTimeline.FindWindowStart(points, window);
             var latest = points.Count > 0 ? points[^1].TimestampUtc : DateTimeOffset.UtcNow;
             var area = new Rect(LeftPad, TopPad, plotWidth, plotHeight);
-            _plot = new PlotArea(area, GetCeiling(points, windowStart), UseLogScale, latest, windowSeconds);
+            _plot = new PlotArea(area, GetCeiling(points, windowStart), UseLogScale, latest, window);
 
             var text = GetText();
             DrawAxes(drawingContext, _plot, palette, text);
@@ -240,7 +241,7 @@ public sealed class ThroughputChartControl : FrameworkElement
             int start = Math.Max(0, windowStart - 2);
             for (int end; start < points.Count; start = end)
             {
-                end = ThroughputTimeline.FindSegmentEnd(points, start);
+                end = ThroughputTimeline.FindSegmentEnd(points, start, plot.Window);
                 readHead = SeriesRenderer.Draw(dc, points, start, end, plot, palette.Read, static p => p.ReadBytesPerSec);
                 writeHead = SeriesRenderer.Draw(dc, points, start, end, plot, palette.Write, static p => p.WriteBytesPerSec);
             }
@@ -265,8 +266,8 @@ public sealed class ThroughputChartControl : FrameworkElement
             dc.DrawText(label, new Point(area.Left - label.Width - 10, y - label.Height / 2));
         }
 
-        dc.DrawText(text.GetLabel($"{plot.WindowSeconds / 60} 分钟前"), new Point(area.Left, area.Bottom + 4));
-        var now = text.GetLabel(IsLive || Points is not { Count: > 0 } ? "现在" : ChartText.FormatTime(plot.Latest));
+        dc.DrawText(text.GetLabel($"{plot.Window.Label}前"), new Point(area.Left, area.Bottom + 4));
+        var now = text.GetLabel(IsLive || Points is not { Count: > 0 } ? "现在" : ChartText.FormatTime(plot.Latest, plot.Window));
         dc.DrawText(now, new Point(area.Right - now.Width, area.Bottom + 4));
     }
 
@@ -284,7 +285,7 @@ public sealed class ThroughputChartControl : FrameworkElement
             return;
         }
 
-        int nearest = ThroughputTimeline.FindNearest(points, plot.WindowSeconds, (hover.X - area.Left) / area.Width);
+        int nearest = ThroughputTimeline.FindNearest(points, plot.Window, (hover.X - area.Left) / area.Width);
         if (nearest < 0)
         {
             return;

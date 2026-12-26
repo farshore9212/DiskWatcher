@@ -58,8 +58,9 @@ public sealed partial class App : Application, IDisposable
 
         var mainWindow = new MainWindow(_mainViewModel);
         MainWindow = mainWindow;
+        SessionEnding += (_, _) => mainWindow.Exit();
         mainWindow.Show();
-        _instanceGuard.OnActivationRequested(() => Dispatcher.BeginInvoke(() => BringToFront(mainWindow)));
+        _instanceGuard.OnActivationRequested(() => Dispatcher.BeginInvoke(mainWindow.BringToFront));
 
         _ = _mainViewModel.InitializeAsync();
     }
@@ -68,16 +69,6 @@ public sealed partial class App : Application, IDisposable
     {
         Dispose();
         base.OnExit(e);
-    }
-
-    private static void BringToFront(Window window)
-    {
-        if (window.WindowState == WindowState.Minimized)
-        {
-            window.WindowState = WindowState.Normal;
-        }
-
-        window.Activate();
     }
 
     /// <summary>

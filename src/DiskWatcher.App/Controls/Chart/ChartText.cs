@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
+using DiskWatcher.Core.Charting;
 
 namespace DiskWatcher.App.Controls.Chart;
 
@@ -37,8 +38,13 @@ internal sealed class ChartText(double pixelsPerDip, Brush primary, Brush second
 
     public FormattedText CreateValue(string text) => Create(text, Strong, 12, primary);
 
-    public static string FormatTime(DateTimeOffset timestamp) =>
-        timestamp.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+    /// <summary>长时间范围内的采样是一段时间的平均值，精确到分钟即可；不是今天的则带上日期。</summary>
+    public static string FormatTime(DateTimeOffset timestamp, HistoryWindow window)
+    {
+        var local = timestamp.ToLocalTime();
+        string format = window.Seconds < HistoryWindow.Day.Seconds ? "HH:mm:ss" : local.Date == DateTime.Today ? "HH:mm" : "M 月 d 日 HH:mm";
+        return local.ToString(format, CultureInfo.InvariantCulture);
+    }
 
     private FormattedText Create(string text, Typeface typeface, double size, Brush brush) =>
         new(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, typeface, size, brush, PixelsPerDip);

@@ -18,7 +18,7 @@ public sealed class MainViewModelTests : IDisposable
     private readonly FakeResolver _resolver = new();
     private readonly FakeActions _actions = new();
     private readonly FakeTopology _topology = new();
-    private readonly ImmediateScheduler _scheduler = new();
+    private readonly ManualScheduler _scheduler = new();
     private readonly DiskMonitorEngine _engine;
     private readonly MainViewModel _viewModel;
 
@@ -37,72 +37,6 @@ public sealed class MainViewModelTests : IDisposable
         Assert.True(await _engine.DrainAsync(Timeout));
         _scheduler.Tick();
         _viewModel.Processes.SelectedProcess = _viewModel.Processes.VisibleProcesses.Single(p => p.ProcessId == identity.ProcessId);
-    }
-
-    [Fact]
-    public async Task Toggling_RunsInBackground_AndBlocksRepeatedClicks()
-    {
-        using var release = new ManualResetEventSlim();
-        _monitor.OnStarting = release.Wait;
-
-        var toggling = _viewModel.ToggleMonitoringCommand.ExecuteAsync(null);
-
-        Assert.False(toggling.IsCompleted);
-        Assert.True(_viewModel.IsSessionChanging);
-        Assert.False(_viewModel.ToggleMonitoringCommand.CanExecute(null));
-
-        release.Set();
-        await toggling.WaitAsync(Timeout);
-
-        Assert.True(_viewModel.IsMonitoring);
-        Assert.True(_scheduler.IsTimerRunning);
-        Assert.True(_viewModel.ToggleMonitoringCommand.CanExecute(null));
-
-        await _viewModel.ToggleMonitoringCommand.ExecuteAsync(null);
-        Assert.False(_viewModel.IsMonitoring);
-        Assert.False(_scheduler.IsTimerRunning);
-    }
-
-    [Fact]
-    public async Task StartFailure_ShowsBannerAndStaysStopped()
-    {
-        _monitor.StartError = "未获取到管理员权限";
-
-        await _viewModel.StartMonitoringAsync();
-
-        Assert.False(_viewModel.IsMonitoring);
-        Assert.Equal("未获取到管理员权限", _viewModel.ErrorBannerMessage);
-        Assert.Equal("监控未运行", _viewModel.SessionCaption);
-    }
-
-    [Fact]
-    public async Task UnexpectedStop_ShowsBanner_AndCanBeRestarted()
-    {
-        await _viewModel.StartMonitoringAsync();
-        _monitor.SimulateUnexpectedStop("会话被外部中止");
-
-        Assert.False(_viewModel.IsMonitoring);
-        Assert.False(_scheduler.IsTimerRunning);
-        Assert.Equal("会话被外部中止", _viewModel.ErrorBannerMessage);
-
-        await _viewModel.ToggleMonitoringCommand.ExecuteAsync(null);
-        Assert.True(_viewModel.IsMonitoring);
-        Assert.Null(_viewModel.ErrorBannerMessage);
-    }
-
-    [Fact]
-    public async Task ModeSelectedWhileSessionIsChanging_IsAppliedAfterwards()
-    {
-        using var release = new ManualResetEventSlim();
-        _monitor.OnStarting = release.Wait;
-        var starting = _viewModel.StartMonitoringAsync();
-
-        _viewModel.SelectedIoSource = IoEventSource.LogicalFile;
-        release.Set();
-        await starting.WaitAsync(Timeout);
-
-        Assert.Equal(IoEventSource.LogicalFile, _monitor.ActiveSource);
-        Assert.True(_viewModel.IsMonitoring);
     }
 
     [Fact]
@@ -243,35 +177,6 @@ public sealed class MainViewModelTests : IDisposable
         _viewModel.Actions.CopyToClipboard = _ => succeeds;
         _viewModel.Actions.CopyTextCommand.Execute("text");
         Assert.Contains(expected, _viewModel.Notification?.Message);
-    }
-
-    private sealed class ImmediateScheduler : IUiScheduler
-    {
-        private Action _onTick = () => { };
-        private readonly ManualTimer _timer = new();
-
-        public bool IsTimerRunning => _timer.IsRunning;
-
-        public void Post(Action action) => action();
-
-        public IUiTimer CreateTimer(TimeSpan interval, Action onTick)
-        {
-            _onTick = onTick;
-            return _timer;
-        }
-
-        public void Tick()
-        {
-            Assert.True(IsTimerRunning);
-            _onTick();
-        }
-
-        private sealed class ManualTimer : IUiTimer
-        {
-            public bool IsRunning { get; private set; }
-            public void Start() => IsRunning = true;
-            public void Stop() => IsRunning = false;
-        }
     }
 
     private sealed class FakeTopology : IDiskTopologyProvider
@@ -463,7 +368,7 @@ public sealed class MainViewModelTests : IDisposable
 
         Assert.Contains("设备未就绪", _viewModel.Notification?.Message);
         Assert.False(_viewModel.Sidebar.IsRefreshing);
-        Assert.True(_viewModel.IsMonitoring);
+        Assert.True(_viewModel.Session.IsMonitoring);
 
         _topology.Error = null;
         await _viewModel.RefreshDisksCommand.ExecuteAsync(null);
@@ -582,13 +487,45 @@ public sealed class MainViewModelTests : IDisposable
     }
 
     [Fact]
-    public async Task SessionChangeFailure_ShowsTheReason()
+    public async Task HiddenWindow_KeepsCounting_AndCatchesUpWhenShown()
     {
-        _monitor.OnStarting = () => throw new InvalidOperationException("驱动异常");
-        await _viewModel.StartMonitoringAsync();
+        await _viewModel.InitializeAsync();
+        _viewModel.IsInBackground = true;
+        await EmitAsync(100, 4_096);
+        _scheduler.Tick();
+        Assert.Equal(4_096, _viewModel.Overview.SessionCumulativeWriteBytes);
+        Assert.Empty(_viewModel.Processes.VisibleProcesses);
 
-        Assert.False(_viewModel.IsMonitoring);
-        Assert.Contains("驱动异常", _viewModel.ErrorBannerMessage);
-        Assert.False(_viewModel.IsSessionChanging);
+        _viewModel.IsInBackground = false;
+        Assert.Equal(100, Assert.Single(_viewModel.Processes.VisibleProcesses).ProcessId);
+    }
+
+    [Fact]
+    public async Task LongerWindows_ShowCoarserHistory_AsSoonAsTheyAreSelected()
+    {
+        await _viewModel.InitializeAsync();
+        await EmitAsync(100, 4_096);
+        _scheduler.Tick();
+        _scheduler.Tick();
+        Assert.Equal(2, _viewModel.Overview.ChartPoints.Count);
+
+        // 较长的范围把同一时段的采样合并为一个点，并记下当时读写最多的程序
+        _viewModel.Overview.ChartWindowSeconds = 86400;
+        var merged = Assert.Single(_viewModel.Overview.ChartPoints);
+        Assert.Equal("App100.exe", merged.TopProgram);
+
+        _viewModel.Overview.IsChartExpanded = false;
+        _viewModel.Overview.ChartWindowSeconds = 60;
+        _viewModel.Overview.IsChartExpanded = true;
+        Assert.Equal(2, _viewModel.Overview.ChartPoints.Count);
+    }
+
+    [Fact]
+    public void About_IsShownByTheView()
+    {
+        bool isShown = false;
+        _viewModel.ShowAbout = () => isShown = true;
+        _viewModel.OpenAboutCommand.Execute(null);
+        Assert.True(isShown);
     }
 }

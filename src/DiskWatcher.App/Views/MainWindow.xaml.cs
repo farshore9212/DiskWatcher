@@ -12,7 +12,7 @@ using Microsoft.Win32;
 
 namespace DiskWatcher.App.Views;
 
-public partial class MainWindow : Window
+public sealed partial class MainWindow : Window, IDisposable
 {
     private const int WM_DEVICECHANGE = 0x0219;
     private const int DBT_DEVICEARRIVAL = 0x8000;
@@ -27,6 +27,8 @@ public partial class MainWindow : Window
     // 与列表按比例分配高度，窗口缩小时两者一起收缩，不会有一方被裁掉
     private GridLength _detailHeight = new(1.25, GridUnitType.Star);
     private HwndSource? _hwndSource;
+    private BackgroundMode? _background;
+    private bool _isExiting;
 
     public MainWindow(MainViewModel viewModel)
     {
@@ -43,15 +45,20 @@ public partial class MainWindow : Window
         viewModel.Actions.ShowProcessDetails = row => new ProcessDetailsDialog(row, viewModel.Actions) { Owner = this }.ShowDialog();
         viewModel.ShowDiagnostics = (buffer, etwLost, queueDropped) =>
             new DiagnosticsDialog(buffer, etwLost, queueDropped) { Owner = this }.ShowDialog();
+        viewModel.ShowAbout = () => new AboutDialog { Owner = this }.ShowDialog();
         viewModel.Actions.CopyToClipboard = ClipboardHelper.TrySetText;
         viewModel.ApplyTheme = ThemePalette.Apply;
 
         var preferences = PreferencesStore.Load();
         viewModel.ApplyPreferences(preferences);
-        RestorePlacement(preferences.Window);
+        WindowPlacementKeeper.Restore(this, preferences.Window);
         _columnChoices = preferences.Columns?.ToDictionary() ?? [];
         _ = new ColumnChooser(ProcessesGrid, _columnChoices);
         _ = new ColumnChooser(LogsGrid, _columnChoices);
+        foreach (var grid in new[] { ProcessesGrid, FilesGrid, LogsGrid })
+        {
+            _ = new GridKeyboardFocus(grid);
+        }
 
         viewModel.PropertyChanged += OnViewModelPropertyChanged;
         viewModel.Processes.PropertyChanged += OnProcessesPropertyChanged;
@@ -72,61 +79,55 @@ public partial class MainWindow : Window
     {
         base.OnSourceInitialized(e);
         _hwndSource = PresentationSource.FromVisual(this) as HwndSource;
-        _hwndSource?.AddHook(WndProc);
+        if (_hwndSource is not null)
+        {
+            _hwndSource.AddHook(WndProc);
+            _background = new BackgroundMode(this, _hwndSource, _viewModel, Exit);
+        }
+    }
+
+    /// <summary>把窗口带到前台，无论它此刻是最小化还是隐藏在后台。</summary>
+    public void BringToFront()
+    {
+        _background?.Restore();
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+
+        Activate();
+    }
+
+    /// <summary>真正退出，不受“关闭窗口后继续在后台监控”影响。注销或关机时也应调用，否则会拖住系统。</summary>
+    public void Exit()
+    {
+        _isExiting = true;
+        Close();
     }
 
     protected override void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
-        var bounds = RestoreBounds;
-        PreferencesStore.Save(_viewModel.CapturePreferences() with
-        {
-            Columns = _columnChoices.Count > 0 ? _columnChoices : null,
-            Window = bounds.IsEmpty
-                ? null
-                : new WindowPlacement(bounds.Left, bounds.Top, bounds.Width, bounds.Height, WindowState == WindowState.Maximized)
-        });
+        SavePreferences();
+        e.Cancel = !_isExiting && _viewModel.KeepRunningInBackground && _background?.TryHide() == true;
     }
+
+    private void SavePreferences() => PreferencesStore.Save(_viewModel.CapturePreferences() with
+    {
+        Columns = _columnChoices.Count > 0 ? _columnChoices : null,
+        Window = WindowPlacementKeeper.Capture(this)
+    });
 
     protected override void OnClosed(EventArgs e)
     {
         _hotPlugDebounceTimer.Stop();
         _pointerIdleTimer.Stop();
         _hwndSource?.RemoveHook(WndProc);
+        Dispose();
         base.OnClosed(e);
     }
 
-    /// <summary>恢复上次的窗口位置。显示器可能已拔掉或改了分辨率，标题栏必须仍落在屏幕内，否则沿用默认的居中显示。</summary>
-    private void RestorePlacement(WindowPlacement? placement)
-    {
-        if (placement is null)
-        {
-            return;
-        }
-
-        var screen = new Rect(
-            SystemParameters.VirtualScreenLeft,
-            SystemParameters.VirtualScreenTop,
-            SystemParameters.VirtualScreenWidth,
-            SystemParameters.VirtualScreenHeight);
-        double width = Math.Clamp(placement.Width, MinWidth, Math.Max(MinWidth, screen.Width));
-        double height = Math.Clamp(placement.Height, MinHeight, Math.Max(MinHeight, screen.Height));
-        Width = width;
-        Height = height;
-
-        var titleBar = new Rect(placement.Left + width / 4, placement.Top, width / 2, 30);
-        if (screen.Contains(titleBar))
-        {
-            WindowStartupLocation = WindowStartupLocation.Manual;
-            Left = placement.Left;
-            Top = placement.Top;
-        }
-
-        if (placement.IsMaximized)
-        {
-            WindowState = WindowState.Maximized;
-        }
-    }
+    public void Dispose() => _background?.Dispose();
 
     /// <summary>
     /// 监听 Windows WM_DEVICECHANGE 消息，插拔 U 盘或移动硬盘后自动防抖刷新左侧硬盘列表。
@@ -184,6 +185,11 @@ public partial class MainWindow : Window
             Search.SelectAll();
             e.Handled = true;
         }
+        else if (e.Key == Key.F1)
+        {
+            _viewModel.OpenAboutCommand.Execute(null);
+            e.Handled = true;
+        }
         else if (e.Key == Key.F5)
         {
             bool isFrozenLog = _viewModel.SelectedTabIndex == 1 && !_viewModel.ActivityLog.IsAutoRefresh;
@@ -203,8 +209,16 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnSearchSubmitted(object sender, RoutedEventArgs e) =>
+        GridKeyboardFocus.Enter(_viewModel.SelectedTabIndex == 0 ? ProcessesGrid : LogsGrid);
+
     private void OnProcessesGridPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key is Key.Up or Key.Down or Key.PageUp or Key.PageDown or Key.Home or Key.End)
+        {
+            HoldOrder();
+        }
+
         if (_viewModel.Processes.SelectedProcess is not { } row)
         {
             return;
@@ -308,7 +322,10 @@ public partial class MainWindow : Window
     }
 
     /// <summary>鼠标正在列表上移动时冻结行序，停下片刻或离开后恢复，避免目标行在点击前被挤走。</summary>
-    private void OnProcessesGridMouseMove(object sender, MouseEventArgs e)
+    private void OnProcessesGridMouseMove(object sender, MouseEventArgs e) => HoldOrder();
+
+    /// <summary>用方向键逐行移动时同样需要行序保持不动，否则下一行可能不是刚才看到的那一行。</summary>
+    private void HoldOrder()
     {
         _viewModel.Processes.IsOrderHeld = true;
         _pointerIdleTimer.Stop();

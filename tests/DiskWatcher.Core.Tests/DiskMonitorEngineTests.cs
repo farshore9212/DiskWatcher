@@ -236,12 +236,4 @@ public sealed class DiskMonitorEngineTests
 
         Assert.Equal("示例工具", Assert.Single(engine.TakeSnapshot(DateTimeOffset.UtcNow).Processes).Identity.FileDescription);
     }
-
-    private sealed class ManualTimeProvider : TimeProvider
-    {
-        private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
-
-        public override DateTimeOffset GetUtcNow() => _now;
-        public void Advance(TimeSpan by) => _now += by;
-    }
 }

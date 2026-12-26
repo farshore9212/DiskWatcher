@@ -1,8 +1,8 @@
 ﻿#!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-    在真实 Windows 上实测已发布的 DiskWatcher.exe：启动、CPU、内存、高负载、统计准确度、异常恢复、热插拔与无障碍。
-    约需 6 分钟，会产生磁盘负载、创建一块临时虚拟硬盘并模拟键盘鼠标；请在专用机器（例如 CI）上以管理员身份运行。
+    在真实 Windows 上实测已发布的 DiskWatcher.exe：启动、CPU、内存、高负载、统计准确度、异常恢复、后台驻留、热插拔与无障碍。
+    约需 7 分钟，会产生磁盘负载、创建一块临时虚拟硬盘并模拟键盘鼠标；请在专用机器（例如 CI）上以管理员身份运行。
 .EXAMPLE
     .\scripts\benchmark.ps1 -ExePath dist/win-x64/DiskWatcher.exe -OutputDir dist/benchmark
 #>
@@ -252,10 +252,25 @@ Step "accessibility" {
     $interactive = @($elements | Where-Object { $_.Current.IsKeyboardFocusable -and -not $_.Current.IsOffscreen })
     $unnamed = @($interactive | Where-Object { [string]::IsNullOrWhiteSpace($_.Current.Name) } | ForEach-Object { "$($_.Current.ControlType.ProgrammaticName)#$($_.Current.AutomationId)" })
     Set-Result "可操作控件/未命名" "$($interactive.Count) / $($unnamed.Count) $($unnamed | Sort-Object -Unique)"
+    # 没有指定名称的控件会被读屏软件念成类型名
+    $typeNames = @($elements | Where-Object { $_.Current.Name -match "DiskWatcher\.|System\.Windows" })
+    Set-Result "名称为内部类型名的控件" "$($typeNames.Count) $($typeNames | Select-Object -First 3 | ForEach-Object { $_.Current.Name })"
     Send-Keys "^f"
     $visited = foreach ($i in 1..45) { Send-Keys "{TAB}" 40; $f = $Uia::FocusedElement.Current; "$($f.ControlType.ProgrammaticName -replace 'ControlType\.', ''):$($f.Name)" }
     Set-Result "Tab 经过的不同控件" (@($visited | Sort-Object -Unique).Count)
     Write-Host "TAB: $($visited -join ' > ')"
+
+    # 用键盘走完“搜索 → 选中结果 → 下移一行”，并确认列表刷新几秒后焦点仍在同一行
+    Send-Keys "^f"; Send-Keys "{DOWN}" 300; Send-Keys "{DOWN}" 300
+    $before = $Uia::FocusedElement.Current.Name
+    Start-Sleep -Seconds 5
+    Set-Result "列表刷新 5 秒前后的键盘焦点" "$before / $($Uia::FocusedElement.Current.Name)"
+    Save-Shot "keyboard"
+    Send-Keys "{ESC}" 500
+    Send-Keys "{F1}" 900
+    Set-Result "F1 显示快捷键与版本" ($null -ne (Find-Element "看懂数据"))
+    Save-Shot "about"
+    Send-Keys "{ESC}" 500
 }
 
 function Measure-Contrast([string]$Theme) {
@@ -292,7 +307,43 @@ Step "session-killed" {
     Start-Sleep -Milliseconds 700
     Save-Shot "session-killed"
     Set-Result "会话被外部停止后自动恢复(秒，-1 为未恢复)" (Wait-For { Test-Session } 12)
-    if (-not (Test-Session)) { Send-Keys "^p" 2500; Set-Result "会话中断后手动恢复" (Test-Session) }
+    Start-Sleep -Milliseconds 500
+    Save-Shot "session-recovered"
+
+    # 短时间内反复被停，说明有其他程序在争用会话：应停止自动恢复并交给用户决定
+    foreach ($i in 1..3) { $null = Wait-For { Test-Session } 12; Start-Sleep -Milliseconds 800; logman stop $SessionName -ets *> $null }
+    Start-Sleep -Seconds 3
+    Save-Shot "session-contested"
+    Set-Result "反复中断后 仍在自动恢复/手动恢复" "$(Test-Session) / $(Send-Keys '^p' 2500; Test-Session)"
+}
+
+Step "background" {
+    $window = $app.MainWindowHandle
+    $null = Invoke-Click "更多"
+    $null = Invoke-Click "关闭窗口后继续在后台监控"
+    $null = $app.CloseMainWindow()
+    Start-Sleep -Seconds 3
+    Set-Result "关闭窗口后 进程存活/会话存活/窗口可见" "$(-not $app.HasExited) / $(Test-Session) / $([Bench.Win32]::IsWindowVisible($window))"
+    $load = Start-Load "light", "20"
+    Start-Sleep -Seconds 3
+    Set-Result "CPU 后台监控(%单核)" (Measure-Cpu 12)
+
+    # 再次启动程序应唤回已有窗口，而不是另开一个
+    $second = Start-Process $exe -PassThru
+    Set-Result "再次启动后唤回窗口(秒)" (Wait-For { [Bench.Win32]::IsWindowVisible($window) } 10)
+    $null = $second.WaitForExit(10000)
+    $load.WaitForExit()
+
+    # 离开期间的读写应能从长时间曲线上回看，并看出主要是谁
+    $null = Invoke-Click "1 小时" 800
+    $chart = (Find-Element "读写速率曲线").Current.BoundingRectangle
+    [Bench.Win32]::MoveMouse([int]($chart.X + $chart.Width - 20), [int]($chart.Y + $chart.Height / 2))
+    Start-Sleep -Milliseconds 800
+    Save-Shot "history"
+    $null = Invoke-Click "1 分钟"
+
+    $null = Invoke-Click "更多"
+    $null = Invoke-Click "关闭窗口后继续在后台监控"
 }
 
 Step "toggle" {

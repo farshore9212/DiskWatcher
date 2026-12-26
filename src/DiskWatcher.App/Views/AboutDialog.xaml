@@ -1,0 +1,54 @@
+<Window x:Class="DiskWatcher.App.Views.AboutDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="快捷键与关于"
+        Style="{StaticResource AppWindowStyle}"
+        Width="560"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner">
+    <StackPanel Margin="24,20">
+        <DockPanel Margin="0,0,0,18">
+            <Image Source="pack://application:,,,/Assets/DiskWatcher.ico" Width="36" Height="36" Margin="0,0,14,0" />
+            <StackPanel VerticalAlignment="Center">
+                <TextBlock Text="DiskWatcher" Style="{StaticResource TitleText}" FontSize="18" />
+                <TextBlock x:Name="VersionText" Style="{StaticResource SecondaryText}" />
+            </StackPanel>
+        </DockPanel>
+
+        <TextBlock Text="快捷键" Style="{StaticResource SectionText}" Margin="0,0,0,6" />
+        <ItemsControl x:Name="ShortcutList" Focusable="False">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <UniformGrid Columns="2" />
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                    <DockPanel Margin="0,4,16,4">
+                        <TextBlock Text="{Binding Key}" Width="64" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Text="{Binding Value}" TextWrapping="Wrap" />
+                    </DockPanel>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <TextBlock Text="看懂数据" Style="{StaticResource SectionText}" Margin="0,16,0,6" />
+        <TextBlock TextWrapping="Wrap" LineHeight="21">
+            <Run Text="硬盘读写" FontWeight="SemiBold" /><Run Text="　真正到达硬盘的读写。想知道硬盘为什么响、为什么慢，看这个。" /><LineBreak />
+            <Run Text="文件读写" FontWeight="SemiBold" /><Run Text="　程序发起的全部读写，包括由内存缓存直接完成、没有碰到硬盘的部分。" /><LineBreak />
+            <Run Text="System" FontWeight="SemiBold" /><Run Text="　程序写入的数据通常先放进内存，再由 Windows 统一写到硬盘，因此会记在 System 名下；选中它，“可能来自”一列会列出真正的程序。" /><LineBreak />
+            <Run Text="每秒次数" FontWeight="SemiBold" /><Run Text="　即 IOPS。次数很高而速率很低，说明是大量零碎的小读写，机械硬盘尤其怕这种。" />
+        </TextBlock>
+
+        <Button x:Name="CloseButton"
+                Content="关闭"
+                Style="{StaticResource ActionButtonStyle}"
+                HorizontalAlignment="Right"
+                Margin="0,20,0,0"
+                MinWidth="88"
+                IsCancel="True"
+                IsDefault="True" />
+    </StackPanel>
+</Window>

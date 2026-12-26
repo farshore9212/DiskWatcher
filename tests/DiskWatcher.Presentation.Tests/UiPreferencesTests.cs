@@ -10,10 +10,11 @@ public class UiPreferencesTests
         var original = new UiPreferences
         {
             Theme = ThemePreference.Dark,
-            ChartWindowSeconds = 300,
+            ChartWindowSeconds = 86400,
             UseLogScale = true,
             IsChartExpanded = false,
             IgnoreSelfIo = false,
+            KeepRunningInBackground = true,
             Columns = new Dictionary<string, bool> { ["pid"] = false, ["iops"] = true },
             Window = new WindowPlacement(-1200, 40, 1280, 820, IsMaximized: true)
         };

@@ -14,6 +14,7 @@ namespace Bench
     {
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+        [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr window, int x, int y, int width, int height, bool repaint);
         [DllImport("user32.dll")] public static extern int GetGuiResources(IntPtr process, int kind);
         [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);

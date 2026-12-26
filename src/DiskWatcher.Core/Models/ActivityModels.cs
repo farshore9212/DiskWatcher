@@ -162,7 +162,7 @@ public sealed record ProcessActivitySummary
 }
 
 /// <summary>
-/// 实时速率折线图的单秒采样点。
+/// 速率曲线的采样点。
 /// </summary>
 public readonly record struct ThroughputPoint(
     DateTimeOffset TimestampUtc,
@@ -171,6 +171,12 @@ public readonly record struct ThroughputPoint(
     double ReadIops,
     double WriteIops)
 {
+    /// <summary>该时段内读写最多的程序；没有读写时为 null。</summary>
+    public string? TopProgram { get; init; }
+
+    /// <summary><see cref="TopProgram"/> 占全部读写量的比例（0–1）。</summary>
+    public double TopProgramShare { get; init; }
+
     public double TotalBytesPerSec => ReadBytesPerSec + WriteBytesPerSec;
     public double TotalIops => ReadIops + WriteIops;
 }
@@ -226,7 +232,14 @@ public sealed record MetricsSnapshot
     public long EtwEventsLost { get; init; }
     public long QueueDroppedEvents { get; init; }
     public IReadOnlyList<ProcessActivitySummary> Processes { get; init; } = [];
+    /// <summary>最近 5 分钟的逐秒采样。</summary>
     public IReadOnlyList<ThroughputPoint> History { get; init; } = [];
+
+    /// <summary>最近 1 小时，每 10 秒一个采样。</summary>
+    public IReadOnlyList<ThroughputPoint> LastHour { get; init; } = [];
+
+    /// <summary>最近 24 小时，每 4 分钟一个采样。</summary>
+    public IReadOnlyList<ThroughputPoint> LastDay { get; init; } = [];
     public IReadOnlyDictionary<int, DiskActivityBadge> DiskBadges { get; init; } =
         new Dictionary<int, DiskActivityBadge>();
     public IReadOnlyDictionary<string, DiskActivityBadge> VolumeBadges { get; init; } =

@@ -594,12 +594,29 @@
         </Setter>
     </Style>
 
+    <!-- 单元格紧挨在一起，焦点框需画在内侧，否则会被相邻单元格盖住 -->
+    <Style x:Key="CellFocusRing">
+        <Setter Property="Control.Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Rectangle Margin="1,3"
+                               RadiusX="4"
+                               RadiusY="4"
+                               StrokeThickness="1.5"
+                               Stroke="{DynamicResource FocusStrokeColorOuterBrush}" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style x:Key="GridHeaderStyle" TargetType="DataGridColumnHeader">
         <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
         <Setter Property="FontSize" Value="12" />
         <Setter Property="Height" Value="32" />
         <Setter Property="Padding" Value="8,0" />
         <Setter Property="HorizontalContentAlignment" Value="Left" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource CellFocusRing}" />
+        <Setter Property="Focusable" Value="{Binding Column.CanUserSort, RelativeSource={RelativeSource Self}, FallbackValue=False}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="DataGridColumnHeader">
@@ -658,7 +675,13 @@
         <Setter Property="Padding" Value="22,0,8,0" />
     </Style>
 
+    <!-- 默认的单元格面板自成一个 Tab 分组，会让 Tab 逐格停留；改为并入表格的分组 -->
+    <ItemsPanelTemplate x:Key="GridCellsPanel">
+        <DataGridCellsPanel KeyboardNavigation.TabNavigation="Continue" />
+    </ItemsPanelTemplate>
+
     <Style x:Key="GridRowStyle" TargetType="DataGridRow">
+        <Setter Property="ItemsPanel" Value="{StaticResource GridCellsPanel}" />
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
@@ -698,7 +721,7 @@
     <!-- 显式指定前景色：否则系统主题会把选中单元格的文字改成高亮反白色，在浅色背景上看不见 -->
     <Style x:Key="GridCellStyle" TargetType="DataGridCell">
         <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
-        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource CellFocusRing}" />
         <Setter Property="Padding" Value="8,0" />
         <Setter Property="Template">
             <Setter.Value>
@@ -721,6 +744,7 @@
     </Style>
 
     <Style x:Key="GridHeadersPresenterStyle" TargetType="DataGridColumnHeadersPresenter">
+        <Setter Property="ItemsPanel" Value="{StaticResource GridCellsPanel}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="DataGridColumnHeadersPresenter">
@@ -733,6 +757,7 @@
         </Setter>
     </Style>
 
+    <!-- Tab 只在表格的列头与内容上各停一次，内部用方向键移动；默认逐个单元格停留，上百行的列表几乎无法离开 -->
     <Style x:Key="GridStyle" TargetType="DataGrid">
         <Setter Property="AutoGenerateColumns" Value="False" />
         <Setter Property="IsReadOnly" Value="True" />
@@ -766,6 +791,8 @@
                                         <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
                                     <DataGridColumnHeadersPresenter x:Name="PART_ColumnHeadersPresenter"
+                                                                    KeyboardNavigation.TabNavigation="Once"
+                                                                    KeyboardNavigation.DirectionalNavigation="Contained"
                                                                     Style="{StaticResource GridHeadersPresenterStyle}"
                                                                     Visibility="{Binding HeadersVisibility, RelativeSource={RelativeSource AncestorType=DataGrid}, Converter={x:Static DataGrid.HeadersVisibilityConverter}, ConverterParameter={x:Static DataGridHeadersVisibility.Column}}" />
                                     <ScrollContentPresenter x:Name="PART_ScrollContentPresenter"
@@ -789,7 +816,7 @@
                                 </Grid>
                             </ControlTemplate>
                         </ScrollViewer.Template>
-                        <ItemsPresenter Margin="0,2,0,0" />
+                        <ItemsPresenter Margin="0,2,0,0" KeyboardNavigation.TabNavigation="Once" />
                     </ScrollViewer>
                 </ControlTemplate>
             </Setter.Value>

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using DiskWatcher.Core.Charting;
 
 namespace DiskWatcher.Presentation;
 
@@ -29,6 +30,9 @@ public sealed record UiPreferences
     public bool IsChartExpanded { get; init; } = true;
     public bool IgnoreSelfIo { get; init; } = true;
 
+    /// <summary>关闭窗口时不退出，而是留在通知区域继续监控。</summary>
+    public bool KeepRunningInBackground { get; init; }
+
     /// <summary>用户主动显示或隐藏过的列（列名 → 是否显示）；未出现的列沿用默认设置。</summary>
     public IReadOnlyDictionary<string, bool>? Columns { get; init; }
 
@@ -50,7 +54,7 @@ public sealed record UiPreferences
             return parsed with
             {
                 Theme = Enum.IsDefined(parsed.Theme) ? parsed.Theme : ThemePreference.System,
-                ChartWindowSeconds = parsed.ChartWindowSeconds == 300 ? 300 : 60
+                ChartWindowSeconds = HistoryWindow.FromSeconds(parsed.ChartWindowSeconds).Seconds
             };
         }
         catch (JsonException)

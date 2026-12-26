@@ -13,14 +13,13 @@ namespace DiskWatcher.Core.Aggregation;
 public sealed class IoMetricsAggregator
 {
     private readonly object _sync = new();
-    private readonly int _maxHistoryPoints;
     private readonly int _smoothingWindowSlots;
     private readonly int _maxTrackedProcesses;
     private readonly Dictionary<ProcessKey, ProcessActivityTracker> _processes = [];
     private readonly Dictionary<int, RateWindow> _diskTraffic = [];
     private readonly Dictionary<string, RateWindow> _volumeTraffic = new(StringComparer.OrdinalIgnoreCase);
     private readonly RecentFileOwners _recentFileOwners = new();
-    private readonly Queue<ThroughputPoint> _history;
+    private readonly ThroughputHistory _history;
 
     private DateTimeOffset? _lastSnapshotUtc;
     private long _sessionCumulativeReadBytes;
@@ -36,10 +35,9 @@ public sealed class IoMetricsAggregator
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(smoothingWindowSlots);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxTrackedProcesses);
 
-        _maxHistoryPoints = maxHistoryPoints;
         _smoothingWindowSlots = smoothingWindowSlots;
         _maxTrackedProcesses = maxTrackedProcesses;
-        _history = new Queue<ThroughputPoint>(maxHistoryPoints);
+        _history = new ThroughputHistory(maxHistoryPoints);
     }
 
     /// <summary>
@@ -160,7 +158,8 @@ public sealed class IoMetricsAggregator
             }
 
             summaries.Sort(CompareByActivity);
-            AppendHistoryLocked(point);
+            _history.Append(point, elapsedSeconds, summaries);
+            var (recent, lastHour, lastDay) = _history.TakeSnapshot();
 
             return new MetricsSnapshot
             {
@@ -177,7 +176,9 @@ public sealed class IoMetricsAggregator
                 EtwEventsLost = etwEventsLost,
                 QueueDroppedEvents = queueDroppedEvents,
                 Processes = summaries,
-                History = _history.ToArray(),
+                History = recent,
+                LastHour = lastHour,
+                LastDay = lastDay,
                 DiskBadges = TakeBadges(_diskTraffic, elapsedSeconds),
                 VolumeBadges = TakeBadges(_volumeTraffic, elapsedSeconds)
             };
@@ -222,16 +223,6 @@ public sealed class IoMetricsAggregator
         }
 
         return badges;
-    }
-
-    private void AppendHistoryLocked(ThroughputPoint point)
-    {
-        if (_history.Count >= _maxHistoryPoints)
-        {
-            _history.Dequeue();
-        }
-
-        _history.Enqueue(point);
     }
 
     private static int CompareByActivity(ProcessActivitySummary a, ProcessActivitySummary b)
