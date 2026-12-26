@@ -57,28 +57,15 @@ public sealed partial class ActivityLogViewModel : ObservableObject
     [RelayCommand]
     public void Refresh()
     {
-        ProcessCategory? catFilter = _categoryFilterProvider() switch
-        {
-            CategoryFilterOption.Application => ProcessCategory.Application,
-            CategoryFilterOption.WindowsService => ProcessCategory.WindowsService,
-            CategoryFilterOption.SystemKernel => ProcessCategory.SystemKernel,
-            _ => null
-        };
-
-        IoOperation? opFilter = OperationFilter switch
-        {
-            LogOperationFilterOption.ReadOnly => IoOperation.Read,
-            LogOperationFilterOption.WriteOnly => IoOperation.Write,
-            _ => null
-        };
-
+        var category = _categoryFilterProvider().ToCategory();
+        var operation = OperationFilter.ToOperation();
         string search = _searchProvider();
-        HasActiveFilter = catFilter is not null || opFilter is not null || !string.IsNullOrWhiteSpace(search);
+        HasActiveFilter = category is not null || operation is not null || !string.IsNullOrWhiteSpace(search);
         var latest = _logBuffer.QueryLatest(
             maxCount: 500,
             searchText: search,
-            categoryFilter: catFilter,
-            operationFilter: opFilter);
+            categoryFilter: category,
+            operationFilter: operation);
 
         SyncVisibleLogs(latest);
         IsEmpty = VisibleLogs.Count == 0;
@@ -126,8 +113,7 @@ public sealed partial class ActivityLogViewModel : ObservableObject
     [RelayCommand]
     private async Task ExportCsvAsync()
     {
-        string defaultName = $"DiskWatcher_ActivityLog_{DateTime.Now:yyyyMMdd_HHmmss}.csv";
-        string? filePath = _pickSaveCsvPath(defaultName);
+        string? filePath = _pickSaveCsvPath(CsvExporter.CreateFileName("ActivityLog", DateTime.Now));
         if (string.IsNullOrWhiteSpace(filePath))
         {
             return;

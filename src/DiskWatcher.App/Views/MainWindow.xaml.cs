@@ -38,12 +38,12 @@ public partial class MainWindow : Window
         _hotPlugDebounceTimer = CreateTimer(TimeSpan.FromMilliseconds(800), async () => await _viewModel.RefreshDisksAsync());
         _pointerIdleTimer = CreateTimer(TimeSpan.FromSeconds(2.5), () => _viewModel.Processes.IsOrderHeld = false);
 
-        viewModel.ConfirmAction = request => ConfirmDialog.Ask(this, request);
+        viewModel.Actions.ConfirmAction = request => ConfirmDialog.Ask(this, request);
         viewModel.PickSaveCsvPath = PickSaveCsvPath;
-        viewModel.ShowProcessDetails = row => new ProcessDetailsDialog(row, viewModel) { Owner = this }.ShowDialog();
+        viewModel.Actions.ShowProcessDetails = row => new ProcessDetailsDialog(row, viewModel.Actions) { Owner = this }.ShowDialog();
         viewModel.ShowDiagnostics = (buffer, etwLost, queueDropped) =>
             new DiagnosticsDialog(buffer, etwLost, queueDropped) { Owner = this }.ShowDialog();
-        viewModel.CopyToClipboard = ClipboardHelper.TrySetText;
+        viewModel.Actions.CopyToClipboard = ClipboardHelper.TrySetText;
         viewModel.ApplyTheme = ThemePalette.Apply;
 
         var preferences = PreferencesStore.Load();
@@ -213,11 +213,11 @@ public partial class MainWindow : Window
         switch (e.Key)
         {
             case Key.Enter:
-                _viewModel.OpenDetailsCommand.Execute(row);
+                _viewModel.Actions.OpenDetailsCommand.Execute(row);
                 e.Handled = true;
                 break;
             case Key.Delete:
-                _viewModel.TerminateProcessCommand.Execute(row);
+                _viewModel.Actions.TerminateProcessCommand.Execute(row);
                 e.Handled = true;
                 break;
             default:
@@ -236,7 +236,7 @@ public partial class MainWindow : Window
     {
         if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control)
         {
-            _viewModel.CopyTextCommand.Execute(text);
+            _viewModel.Actions.CopyTextCommand.Execute(text);
             e.Handled = true;
         }
     }
@@ -340,7 +340,7 @@ public partial class MainWindow : Window
         if (e.ChangedButton == MouseButton.Left &&
             (e.OriginalSource as DependencyObject).FindAncestor<DataGridRow>()?.Item is ProcessRowViewModel row)
         {
-            _viewModel.OpenDetailsCommand.Execute(row);
+            _viewModel.Actions.OpenDetailsCommand.Execute(row);
         }
     }
 
@@ -362,7 +362,7 @@ public partial class MainWindow : Window
 
     private void OnLogsMenuClosed(object sender, RoutedEventArgs e) => _viewModel.ActivityLog.IsContextMenuOpen = false;
 
-    private void OnToggleChartClick(object sender, RoutedEventArgs e) => _viewModel.IsChartExpanded = !_viewModel.IsChartExpanded;
+    private void OnToggleChartClick(object sender, RoutedEventArgs e) => _viewModel.Overview.IsChartExpanded = !_viewModel.Overview.IsChartExpanded;
 
     private void OnMoreClick(object sender, RoutedEventArgs e)
     {

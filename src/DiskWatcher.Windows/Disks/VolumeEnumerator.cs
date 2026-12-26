@@ -1,0 +1,179 @@
+using System.Runtime.InteropServices;
+using DiskWatcher.Core.Diagnostics;
+using DiskWatcher.Core.Models;
+using DiskWatcher.Windows.Native;
+
+namespace DiskWatcher.Windows.Disks;
+
+/// <summary>枚举本机的固定、可移动与内存盘卷，包括仅挂载到目录或没有盘符的分区。</summary>
+internal sealed class VolumeEnumerator(IDiagnosticsSink? diagnostics)
+{
+    private const string VolumePathPrefix = @"\\?\";
+    private const int MaxExtentsPerVolume = 1024;
+
+    public List<VolumeInfo> Enumerate()
+    {
+        var volumes = EnumerateByVolumeName();
+        return volumes.Count > 0 ? volumes : EnumerateByDriveLetter();
+    }
+
+    private List<VolumeInfo> EnumerateByVolumeName()
+    {
+        var volumes = new List<VolumeInfo>();
+        var name = new char[260];
+        using var search = Kernel32Native.FindFirstVolumeW(name, (uint)name.Length);
+        if (search.IsInvalid)
+        {
+            diagnostics?.Log(DiagnosticSeverity.Warning, "Topology", $"FindFirstVolumeW 失败 (Win32={Marshal.GetLastWin32Error()})，回退到盘符枚举。");
+            return volumes;
+        }
+
+        do
+        {
+            // 形如 \\?\Volume{GUID}\：根路径类 API 需要尾部反斜杠，打开设备与查询 NT 路径时则必须去掉
+            string root = NativeString.ReadTerminated(name);
+            string devicePath = root.TrimEnd('\\');
+            string dosName = devicePath.StartsWith(VolumePathPrefix, StringComparison.Ordinal) ? devicePath[VolumePathPrefix.Length..] : devicePath;
+            if (IsSupported(root) && TryDescribe(root, devicePath, dosName, QueryMountPaths(root)) is { } volume)
+            {
+                volumes.Add(volume);
+            }
+        }
+        while (Kernel32Native.FindNextVolumeW(search, name, (uint)name.Length));
+
+        return volumes;
+    }
+
+    private static List<VolumeInfo> EnumerateByDriveLetter()
+    {
+        var volumes = new List<VolumeInfo>();
+        var buffer = new char[512];
+        uint length = Kernel32Native.GetLogicalDriveStringsW((uint)buffer.Length, buffer);
+        foreach (string root in NativeString.ReadList(buffer.AsSpan(0, (int)Math.Min(length, (uint)buffer.Length))))
+        {
+            string driveLetter = root.TrimEnd('\\');
+            if (IsSupported(root) && TryDescribe(root, $@"\\.\{driveLetter}", driveLetter, [root]) is { } volume)
+            {
+                volumes.Add(volume);
+            }
+        }
+
+        return volumes;
+    }
+
+    private static bool IsSupported(string root) =>
+        Kernel32Native.GetDriveTypeW(root) is Kernel32Native.DRIVE_FIXED or Kernel32Native.DRIVE_REMOVABLE or Kernel32Native.DRIVE_RAMDISK;
+
+    /// <returns>既没有挂载位置、也不占用任何硬盘区段时返回 null，例如没有插卡的读卡器。</returns>
+    private static VolumeInfo? TryDescribe(string root, string devicePath, string dosName, string[] mountPaths)
+    {
+        var extents = QueryExtents(devicePath);
+        if (extents.Count == 0 && mountPaths.Length == 0)
+        {
+            return null;
+        }
+
+        // 没有挂载点的卷不去查询空间，避免触碰休眠或 BitLocker 锁定的卷
+        var (label, fileSystem) = QueryLabels(root);
+        var (totalBytes, freeBytes) = mountPaths.Length > 0
+            ? QuerySpace(mountPaths[0])
+            : (extents.Sum(static extent => extent.ExtentLength), 0L);
+
+        return new VolumeInfo
+        {
+            DriveLetter = mountPaths.FirstOrDefault(static path => path.Length is 2 or 3 && path[1] == ':')?.TrimEnd('\\') ?? string.Empty,
+            MountPaths = mountPaths,
+            VolumeLabel = label,
+            FileSystem = fileSystem,
+            NtDevicePath = QueryNtDevicePath(dosName),
+            TotalSizeBytes = totalBytes,
+            FreeSpaceBytes = freeBytes,
+            Extents = extents
+        };
+    }
+
+    private static string[] QueryMountPaths(string root)
+    {
+        var buffer = new char[512];
+        if (!Kernel32Native.GetVolumePathNamesForVolumeNameW(root, buffer, (uint)buffer.Length, out uint length))
+        {
+            if (Marshal.GetLastWin32Error() != Kernel32Native.ERROR_MORE_DATA || length is 0 or > 65536)
+            {
+                return [];
+            }
+
+            buffer = new char[length];
+            if (!Kernel32Native.GetVolumePathNamesForVolumeNameW(root, buffer, length, out length))
+            {
+                return [];
+            }
+        }
+
+        return NativeString.ReadList(buffer.AsSpan(0, (int)Math.Min(length, (uint)buffer.Length)));
+    }
+
+    /// <summary>由盘符或 Volume{GUID} 查询内核设备路径，例如 \Device\HarddiskVolume3；它可能对应多个路径，第一个是当前生效的。</summary>
+    private static string QueryNtDevicePath(string dosName)
+    {
+        var buffer = new char[512];
+        return Kernel32Native.QueryDosDeviceW(dosName, buffer, (uint)buffer.Length) > 0
+            ? NativeString.ReadTerminated(buffer)
+            : string.Empty;
+    }
+
+    private static (string Label, string FileSystem) QueryLabels(string root)
+    {
+        var label = new char[261];
+        var fileSystem = new char[64];
+        return Kernel32Native.GetVolumeInformationW(root, label, (uint)label.Length, out _, out _, out _, fileSystem, (uint)fileSystem.Length)
+            ? (NativeString.ReadTerminated(label), NativeString.ReadTerminated(fileSystem))
+            : (string.Empty, string.Empty);
+    }
+
+    private static (long TotalBytes, long FreeBytes) QuerySpace(string root) =>
+        Kernel32Native.GetDiskFreeSpaceExW(root, out _, out ulong total, out ulong free)
+            ? ((long)Math.Min(total, long.MaxValue), (long)Math.Min(free, long.MaxValue))
+            : (0, 0);
+
+    /// <summary>查询卷占用的物理区段（VOLUME_DISK_EXTENTS：4 字节数量，对齐到 8 字节后是 DISK_EXTENT 数组）。</summary>
+    private static List<DiskExtent> QueryExtents(string devicePath)
+    {
+        const int headerSize = 8;
+        int extentSize = Marshal.SizeOf<Kernel32Native.DISK_EXTENT>();
+        using var device = StorageDevice.OpenForQuery(devicePath);
+        if (device is null)
+        {
+            return [];
+        }
+
+        // 绝大多数卷只有一个区段；跨区卷与存储空间可能很多，放不下时直接改用上限重试
+        foreach (int capacity in (ReadOnlySpan<int>)[16, MaxExtentsPerVolume])
+        {
+            var buffer = new byte[headerSize + capacity * extentSize];
+            if (StorageDevice.TryQuery(device, Kernel32Native.IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, [], buffer, out int length))
+            {
+                return ReadExtents(buffer.AsSpan(0, length));
+            }
+
+            if (Marshal.GetLastWin32Error() != Kernel32Native.ERROR_MORE_DATA)
+            {
+                break;
+            }
+        }
+
+        return [];
+
+        List<DiskExtent> ReadExtents(ReadOnlySpan<byte> data)
+        {
+            var extents = new List<DiskExtent>();
+            uint count = data.Length >= headerSize ? MemoryMarshal.Read<uint>(data) : 0;
+            for (int i = 0; i < count && headerSize + (i + 1) * extentSize <= data.Length; i++)
+            {
+                var extent = MemoryMarshal.Read<Kernel32Native.DISK_EXTENT>(data[(headerSize + i * extentSize)..]);
+                extents.Add(new DiskExtent((int)extent.DiskNumber, extent.StartingOffset, extent.ExtentLength));
+            }
+
+            return extents;
+        }
+    }
+}

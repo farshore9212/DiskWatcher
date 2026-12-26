@@ -9,13 +9,13 @@ namespace DiskWatcher.App.Views;
 public partial class ProcessDetailsDialog : Window
 {
     private readonly ProcessRowViewModel _row;
-    private readonly MainViewModel _mainViewModel;
+    private readonly ProcessActionsViewModel _actions;
 
-    public ProcessDetailsDialog(ProcessRowViewModel row, MainViewModel mainViewModel)
+    public ProcessDetailsDialog(ProcessRowViewModel row, ProcessActionsViewModel actions)
     {
         InitializeComponent();
         _row = row;
-        _mainViewModel = mainViewModel;
+        _actions = actions;
         DataContext = row;
         Loaded += (_, _) => CloseButton.Focus();
     }
@@ -25,5 +25,5 @@ public partial class ProcessDetailsDialog : Window
     private void OnCopyCommandLineClick(object sender, RoutedEventArgs e) => ClipboardHelper.CopyWithFeedback((Button)sender, _row.CommandLine);
 
     private void OnOpenFolderClick(object sender, RoutedEventArgs e) =>
-        _mainViewModel.OpenExecutableFolderCommand.Execute(_row);
+        _actions.OpenExecutableFolderCommand.Execute(_row);
 }

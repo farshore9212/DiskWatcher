@@ -4,4 +4,8 @@
     <RootNamespace>DiskWatcher.Core</RootNamespace>
     <AssemblyName>DiskWatcher.Core</AssemblyName>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DiskWatcher.Core.Tests" />
+  </ItemGroup>
 </Project>

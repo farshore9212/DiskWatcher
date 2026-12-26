@@ -37,6 +37,7 @@ internal static class PreferencesStore
         }
         catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException)
         {
+            // 有意忽略，见方法说明
         }
     }
 }

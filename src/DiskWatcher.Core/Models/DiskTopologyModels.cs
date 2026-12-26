@@ -5,8 +5,6 @@ namespace DiskWatcher.Core.Models;
 /// </summary>
 public readonly record struct DiskExtent(int DiskNumber, long StartingOffset, long ExtentLength)
 {
-    public long EndOffset => StartingOffset + ExtentLength;
-
     /// <summary>
     /// 判断给定物理硬盘编号与字节偏移是否落在该区段范围内（防整数溢出）。
     /// </summary>

@@ -1,0 +1,30 @@
+root = true
+
+[*]
+charset = utf-8
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{csproj,props,targets,slnx,xml,yml,json}]
+indent_size = 2
+
+[*.ps1]
+# Windows PowerShell 5.1 只有看到 BOM 才会按 UTF-8 读取中文
+charset = utf-8-bom
+
+[*.cs]
+csharp_style_namespace_declarations = file_scoped:warning
+csharp_using_directive_placement = outside_namespace:warning
+dotnet_sort_system_directives_first = true
+
+# 与 VB 关键字重名（如 Stop）没有影响：本项目不作为类库供其他语言使用
+dotnet_diagnostic.CA1716.severity = none
+
+# 圈复杂度上限见 CodeMetricsConfig.txt
+dotnet_diagnostic.CA1502.severity = warning
+
+[tests/**.cs]
+# 测试方法用下划线分隔“场景_预期”
+dotnet_diagnostic.CA1707.severity = none

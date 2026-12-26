@@ -1,3 +1,5 @@
+using DiskWatcher.Core.Interfaces;
+
 namespace DiskWatcher.Presentation;
 
 public enum NotificationKind
@@ -14,6 +16,9 @@ public sealed class Notification(string message, NotificationKind kind)
 {
     public string Message { get; } = message;
     public NotificationKind Kind { get; } = kind;
+
+    public static Notification FromResult(ActionResult result) =>
+        new(result.Message, result.Success ? NotificationKind.Success : NotificationKind.Error);
 }
 
 /// <summary>危险操作执行前的确认请求。</summary>

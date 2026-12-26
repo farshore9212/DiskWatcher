@@ -139,10 +139,10 @@ public sealed class MainViewModelTests : IDisposable
         await ShowProcessAsync(FakeResolver.CreateIdentity(100));
         Assert.True(_viewModel.Processes.SelectedProcess!.HasPrimaryFilePath);
 
-        _viewModel.OpenActiveFileFolderCommand.Execute(null);
+        _viewModel.Actions.OpenActiveFileFolderCommand.Execute(null);
         Assert.Empty(_actions.OpenedPaths);
 
-        _viewModel.OpenActiveFileFolderCommand.Execute(@"D:\data.bin");
+        _viewModel.Actions.OpenActiveFileFolderCommand.Execute(@"D:\data.bin");
         Assert.Equal([@"D:\data.bin"], _actions.OpenedPaths);
     }
 
@@ -176,10 +176,10 @@ public sealed class MainViewModelTests : IDisposable
             ServiceName = "RpcSs",
             SharedHostServices = "RpcEptMapper, RpcSs"
         });
-        _viewModel.ConfirmAction = _ => true;
+        _viewModel.Actions.ConfirmAction = _ => true;
 
         Assert.False(_viewModel.Processes.SelectedProcess!.CanTerminateProcess);
-        _viewModel.TerminateProcessCommand.Execute(null);
+        _viewModel.Actions.TerminateProcessCommand.Execute(null);
 
         Assert.Empty(_actions.Terminated);
         Assert.Contains("RpcEptMapper", _viewModel.Notification?.Message);
@@ -191,12 +191,12 @@ public sealed class MainViewModelTests : IDisposable
         await _viewModel.InitializeAsync();
         await ShowProcessAsync(FakeResolver.CreateIdentity(100));
 
-        _viewModel.ConfirmAction = _ => false;
-        _viewModel.TerminateProcessCommand.Execute(null);
+        _viewModel.Actions.ConfirmAction = _ => false;
+        _viewModel.Actions.TerminateProcessCommand.Execute(null);
         Assert.Empty(_actions.Terminated);
 
-        _viewModel.ConfirmAction = _ => true;
-        _viewModel.TerminateProcessCommand.Execute(null);
+        _viewModel.Actions.ConfirmAction = _ => true;
+        _viewModel.Actions.TerminateProcessCommand.Execute(null);
         Assert.Equal(100, Assert.Single(_actions.Terminated).ProcessId);
     }
 
@@ -209,13 +209,13 @@ public sealed class MainViewModelTests : IDisposable
         await ShowProcessAsync(FakeResolver.CreateIdentity(300) with { Category = ProcessCategory.WindowsService, ServiceName = "Base" });
         _actions.Dependents = [new DependentService("Leaf", "叶子服务")];
         string? prompt = null;
-        _viewModel.ConfirmAction = request =>
+        _viewModel.Actions.ConfirmAction = request =>
         {
             prompt = request.Message;
             return confirmed;
         };
 
-        await _viewModel.RestartServiceCommand.ExecuteAsync(null);
+        await _viewModel.Actions.RestartServiceCommand.ExecuteAsync(null);
 
         Assert.Contains("叶子服务 (Leaf)", prompt);
         Assert.Equal(confirmed ? ["restart Base"] : [], _actions.ServiceOperations);
@@ -227,9 +227,9 @@ public sealed class MainViewModelTests : IDisposable
         await _viewModel.InitializeAsync();
         await ShowProcessAsync(FakeResolver.CreateIdentity(300) with { Category = ProcessCategory.WindowsService, ServiceName = "Base" });
         _actions.DependentsError = new InvalidOperationException("拒绝访问");
-        _viewModel.ConfirmAction = _ => true;
+        _viewModel.Actions.ConfirmAction = _ => true;
 
-        await _viewModel.StopServiceCommand.ExecuteAsync(null);
+        await _viewModel.Actions.StopServiceCommand.ExecuteAsync(null);
 
         Assert.Empty(_actions.ServiceOperations);
         Assert.Contains("拒绝访问", _viewModel.Notification?.Message);
@@ -240,8 +240,8 @@ public sealed class MainViewModelTests : IDisposable
     [InlineData(false, "复制失败")]
     public void CopyText_ReportsWhetherItWorked(bool succeeds, string expected)
     {
-        _viewModel.CopyToClipboard = _ => succeeds;
-        _viewModel.CopyTextCommand.Execute("text");
+        _viewModel.Actions.CopyToClipboard = _ => succeeds;
+        _viewModel.Actions.CopyTextCommand.Execute("text");
         Assert.Contains(expected, _viewModel.Notification?.Message);
     }
 
@@ -280,12 +280,13 @@ public sealed class MainViewModelTests : IDisposable
 
         public int ScanCount => _scanCount;
         public Action? BeforeReturn { get; set; }
+        public Exception? Error { get; set; }
 
         public IReadOnlyList<DiskInfo> GetDisks()
         {
             Interlocked.Increment(ref _scanCount);
             BeforeReturn?.Invoke();
-            return [SampleData.CreateDisk()];
+            return Error is null ? [SampleData.CreateDisk()] : throw Error;
         }
     }
 
@@ -297,10 +298,12 @@ public sealed class MainViewModelTests : IDisposable
         public IReadOnlyList<DependentService> Dependents { get; set; } = [];
         public Exception? DependentsError { get; set; }
 
+        public ActionResult OpenResult { get; set; } = new(true, "已打开");
+
         public ActionResult OpenFileLocation(string path)
         {
             OpenedPaths.Add(path);
-            return new ActionResult(true, "已打开");
+            return OpenResult;
         }
 
         public ActionResult TerminateProcess(ProcessIdentity identity)
@@ -419,5 +422,173 @@ public sealed class MainViewModelTests : IDisposable
 
         Assert.Equal(2, suggestedNames.Distinct().Count());
         Assert.Null(_viewModel.Notification);
+    }
+
+    [Fact]
+    public async Task Export_WritesTheVisibleRows_AndReportsTheOutcome()
+    {
+        await _viewModel.InitializeAsync();
+        await EmitAsync(100, 4_096);
+        _scheduler.Tick();
+        string path = Path.Combine(Path.GetTempPath(), $"diskwatcher_test_{Guid.NewGuid():N}.csv");
+        _viewModel.PickSaveCsvPath = _ => path;
+        try
+        {
+            await _viewModel.ExportCurrentViewCommand.ExecuteAsync(null);
+            Assert.Equal(NotificationKind.Success, _viewModel.Notification?.Kind);
+            Assert.Contains("App100.exe", await File.ReadAllTextAsync(path));
+
+            _viewModel.SelectedTabIndex = 1;
+            await _viewModel.ExportCurrentViewCommand.ExecuteAsync(null);
+            Assert.Contains(@"D:\data.bin", await File.ReadAllTextAsync(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        _viewModel.PickSaveCsvPath = _ => Path.Combine(path, "目录不存在", "a.csv");
+        await _viewModel.ExportCurrentViewCommand.ExecuteAsync(null);
+        Assert.Equal(NotificationKind.Error, _viewModel.Notification?.Kind);
+        _viewModel.SelectedTabIndex = 0;
+        await _viewModel.ExportCurrentViewCommand.ExecuteAsync(null);
+        Assert.Contains("导出失败", _viewModel.Notification?.Message);
+    }
+
+    [Fact]
+    public async Task DiskScanFailure_IsReported_AndMonitoringStillStarts()
+    {
+        _topology.Error = new IOException("设备未就绪");
+        await _viewModel.InitializeAsync();
+
+        Assert.Contains("设备未就绪", _viewModel.Notification?.Message);
+        Assert.False(_viewModel.Sidebar.IsRefreshing);
+        Assert.True(_viewModel.IsMonitoring);
+
+        _topology.Error = null;
+        await _viewModel.RefreshDisksCommand.ExecuteAsync(null);
+        Assert.Equal(4, _viewModel.Sidebar.Targets.Count); // 全部 + 1 块硬盘 + 2 个卷
+
+        await _viewModel.RefreshDisksCommand.ExecuteAsync(null);
+        Assert.Contains("磁盘列表已更新", _viewModel.Notification?.Message);
+    }
+
+    [Fact]
+    public async Task SelectingADisk_RestartsTheStatistics()
+    {
+        await _viewModel.InitializeAsync();
+        await EmitAsync(100, 4_096);
+        _scheduler.Tick();
+        Assert.Equal(4_096, _viewModel.Overview.SessionCumulativeWriteBytes);
+        Assert.Single(_viewModel.Overview.ChartPoints);
+        Assert.False(_viewModel.Overview.HasDroppedEvents);
+
+        _viewModel.Sidebar.SelectedItem = _viewModel.Sidebar.Targets[1];
+
+        Assert.Equal(1, _engine.ActiveTarget.DiskNumber);
+        Assert.Equal(_engine.ActiveTarget.DisplayName, _viewModel.CurrentTargetTitle);
+        Assert.Equal(0, _viewModel.Overview.SessionCumulativeWriteBytes);
+        Assert.Empty(_viewModel.Overview.ChartPoints);
+        Assert.Empty(_viewModel.Processes.VisibleProcesses);
+    }
+
+    [Fact]
+    public async Task LostEvents_AreFlagged_AndPassedToDiagnostics()
+    {
+        await _viewModel.InitializeAsync();
+        _monitor.EventsLost = 12;
+        _scheduler.Tick();
+        Assert.True(_viewModel.Overview.HasDroppedEvents);
+
+        (long EtwLost, long Dropped)? shown = null;
+        _viewModel.ShowDiagnostics = (_, etwLost, dropped) => shown = (etwLost, dropped);
+        _viewModel.OpenDiagnosticsCommand.Execute(null);
+        Assert.Equal((12, 0), shown);
+
+        _viewModel.ClearStatisticsCommand.Execute(null);
+        Assert.False(_viewModel.Overview.HasDroppedEvents);
+        Assert.Equal(NotificationKind.Success, _viewModel.Notification?.Kind);
+    }
+
+    [Fact]
+    public async Task CollapsedChart_KeepsItsOldPoints_WhileNumbersStayLive()
+    {
+        await _viewModel.InitializeAsync();
+        _viewModel.Overview.IsChartExpanded = false;
+        await EmitAsync(100, 4_096);
+        _scheduler.Tick();
+
+        Assert.Empty(_viewModel.Overview.ChartPoints);
+        Assert.Equal(4_096, _viewModel.Overview.SessionCumulativeWriteBytes);
+    }
+
+    [Fact]
+    public async Task Details_AreOpenedForTheSelectedRow()
+    {
+        var opened = new List<int>();
+        _viewModel.Actions.ShowProcessDetails = row => opened.Add(row.ProcessId);
+        _viewModel.Actions.OpenDetailsCommand.Execute(null); // 没有选中行
+        Assert.Empty(opened);
+
+        await _viewModel.InitializeAsync();
+        await ShowProcessAsync(FakeResolver.CreateIdentity(100));
+        _viewModel.Actions.OpenDetailsCommand.Execute(null);
+        Assert.Equal([100], opened);
+    }
+
+    [Fact]
+    public async Task ExecutableFolder_IsOpened_AndFailuresAreShown()
+    {
+        await _viewModel.InitializeAsync();
+        await ShowProcessAsync(FakeResolver.CreateIdentity(100));
+        _viewModel.Actions.OpenExecutableFolderCommand.Execute(null);
+        Assert.Empty(_actions.OpenedPaths);
+        Assert.Contains("没有可定位的程序路径", _viewModel.Notification?.Message);
+
+        await ShowProcessAsync(FakeResolver.CreateIdentity(200) with { ExecutablePath = @"C:\app.exe" });
+        _actions.OpenResult = new ActionResult(false, "找不到文件");
+        _viewModel.Actions.OpenExecutableFolderCommand.Execute(null);
+        Assert.Equal([@"C:\app.exe"], _actions.OpenedPaths);
+        Assert.Equal("找不到文件", _viewModel.Notification?.Message);
+    }
+
+    [Fact]
+    public async Task LogEntry_CanFilterTheProcessList()
+    {
+        await _viewModel.InitializeAsync();
+        await EmitAsync(100, 4_096);
+        await EmitAsync(200, 4_096);
+        _scheduler.Tick();
+        _viewModel.SelectedTabIndex = 1;
+        _viewModel.FilterByLogProcessCommand.Execute(null);
+        Assert.Equal(1, _viewModel.SelectedTabIndex); // 没有选中日志
+
+        _viewModel.ActivityLog.SelectedEntry = _viewModel.ActivityLog.VisibleLogs.Single(log => log.ProcessId == 100);
+        _viewModel.FilterByLogProcessCommand.Execute(null);
+
+        Assert.Equal(0, _viewModel.SelectedTabIndex);
+        Assert.Equal(100, Assert.Single(_viewModel.Processes.VisibleProcesses).ProcessId);
+    }
+
+    [Fact]
+    public async Task ServiceControl_IsRefusedForOrdinaryPrograms()
+    {
+        await _viewModel.InitializeAsync();
+        await ShowProcessAsync(FakeResolver.CreateIdentity(100));
+        await _viewModel.Actions.StopServiceCommand.ExecuteAsync(null);
+
+        Assert.Empty(_actions.ServiceOperations);
+        Assert.Contains("不是可独立控制的 Windows 服务", _viewModel.Notification?.Message);
+    }
+
+    [Fact]
+    public async Task SessionChangeFailure_ShowsTheReason()
+    {
+        _monitor.OnStarting = () => throw new InvalidOperationException("驱动异常");
+        await _viewModel.StartMonitoringAsync();
+
+        Assert.False(_viewModel.IsMonitoring);
+        Assert.Contains("驱动异常", _viewModel.ErrorBannerMessage);
+        Assert.False(_viewModel.IsSessionChanging);
     }
 }

@@ -80,7 +80,8 @@ internal static class LoadGen
         const int size = 4096;
         const int blocks = 8192;
         string path = Path.Combine(Path.GetTempPath(), "diskwatcher-bench-" + index + ".tmp");
-        using (var stream = File.Create(path)) stream.Write(new byte[size * blocks], 0, size * blocks);
+        // 预先铺满的内容也直写硬盘并计入总量，否则与 DiskWatcher 的统计对不上
+        using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read, 4096, FileOptions.WriteThrough)) stream.Write(new byte[size * blocks], 0, size * blocks);
 
         IntPtr file = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0x20000000 | 0x80000000, IntPtr.Zero);
         IntPtr buffer = VirtualAlloc(IntPtr.Zero, new IntPtr(size), 0x3000, 4);
@@ -99,7 +100,7 @@ internal static class LoadGen
         CloseHandle(file);
         File.Delete(path);
         Interlocked.Add(ref _ops, ops);
-        Interlocked.Add(ref _bytes, ops * size);
+        Interlocked.Add(ref _bytes, (ops + blocks) * size);
     }
 
     /// <summary>由系统缓存完成的 4 KB 顺序读取，每秒可达数十万次，用来压测“文件读写”模式。</summary>

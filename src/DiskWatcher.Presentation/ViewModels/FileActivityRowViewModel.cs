@@ -28,8 +28,6 @@ public sealed partial class FileActivityRowViewModel : ObservableObject
     [ObservableProperty]
     private string _attributedOwnerHint = string.Empty;
 
-    public bool HasFilePath => !string.IsNullOrWhiteSpace(FilePath) && !FilePath.Contains('<');
-
     public FileActivityRowViewModel(FileActivityEntry entry)
     {
         FilePath = entry.FilePath;

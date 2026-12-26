@@ -1,5 +1,4 @@
 using System.Diagnostics.CodeAnalysis;
-using DiskWatcher.Core.Collections;
 using DiskWatcher.Core.Filtering;
 using DiskWatcher.Core.Models;
 
@@ -9,103 +8,18 @@ namespace DiskWatcher.Core.Aggregation;
 /// 实时高吞吐磁盘 I/O 指标聚合器：
 /// - 采用可配置多周期滑动平均窗口（默认 2 秒）平滑 ETW 批处理刷新导致的锯齿抖动；
 /// - 按 (PID, ProcessStartTimeTicks, ServiceName) 独立聚合，既拆分共享 svchost 服务，又防 PID 复用串行；
-/// - 内置进程与文件条目有界淘汰上限，防止长时运行内存无限增长；
-/// - 分别记录近期写入与读取各文件的非 System 进程，为 System (PID 4) 缓存刷写提供关联进程线索（写入方优先）。
+/// - 内置进程与文件条目有界淘汰上限，防止长时运行内存无限增长。
 /// </summary>
 public sealed class IoMetricsAggregator
 {
-    private const int MaxFilesPerProcess = 150;
-    private const int TopFilesPerSnapshot = 25;
-    private const int MaxRecentFileOwners = 4096;
-    private static readonly TimeSpan FileOwnerHintWindow = TimeSpan.FromMinutes(10);
-
-    private readonly record struct WindowBucket(
-        double DurationSeconds,
-        long ReadBytes,
-        long WriteBytes,
-        long ReadOps,
-        long WriteOps,
-        double LatencySumMs,
-        long LatencySamples);
-
-    private readonly record struct SidebarBucket(double DurationSeconds, long ReadBytes, long WriteBytes);
-
-    private sealed class FileAccumulator
-    {
-        public long ReadBytes;
-        public long WriteBytes;
-        public long ReadOps;
-        public long WriteOps;
-        public DateTimeOffset LastActiveUtc;
-        public string? AttributedOwnerHint;
-    }
-
-    /// <summary>最近写入与读取某个文件的进程；分开保存，避免只读扫描覆盖真正的写入方。</summary>
-    private sealed class PathOwners
-    {
-        public ProcessIdentity? Writer;
-        public DateTimeOffset WriterSeenUtc;
-        public ProcessIdentity? Reader;
-        public DateTimeOffset ReaderSeenUtc;
-    }
-
-    private sealed class ProcessAccumulator
-    {
-        public ProcessIdentity Identity;
-        public long PendingReadBytes;
-        public long PendingWriteBytes;
-        public long PendingReadOps;
-        public long PendingWriteOps;
-        public double PendingLatencySumMs;
-        public long PendingLatencySamples;
-
-        public readonly Queue<WindowBucket> RecentBuckets;
-
-        public long CumulativeReadBytes;
-        public long CumulativeWriteBytes;
-        public long CumulativeReadOps;
-        public long CumulativeWriteOps;
-        public DateTimeOffset LastActiveUtc;
-        public string LastFilePath = string.Empty;
-        public readonly Dictionary<string, FileAccumulator> Files = new(StringComparer.OrdinalIgnoreCase);
-
-        public ProcessAccumulator(ProcessIdentity identity, int windowSlots)
-        {
-            Identity = identity;
-            RecentBuckets = new Queue<WindowBucket>(windowSlots);
-        }
-
-        public void ResetPending()
-        {
-            PendingReadBytes = 0;
-            PendingWriteBytes = 0;
-            PendingReadOps = 0;
-            PendingWriteOps = 0;
-            PendingLatencySumMs = 0;
-            PendingLatencySamples = 0;
-        }
-    }
-
-    private sealed class SidebarAccumulator
-    {
-        public long PendingReadBytes;
-        public long PendingWriteBytes;
-        public readonly Queue<SidebarBucket> RecentBuckets;
-
-        public SidebarAccumulator(int windowSlots)
-        {
-            RecentBuckets = new Queue<SidebarBucket>(windowSlots);
-        }
-    }
-
     private readonly object _sync = new();
     private readonly int _maxHistoryPoints;
     private readonly int _smoothingWindowSlots;
     private readonly int _maxTrackedProcesses;
-    private readonly Dictionary<ProcessKey, ProcessAccumulator> _processes = new();
-    private readonly Dictionary<int, SidebarAccumulator> _diskCounters = new();
-    private readonly Dictionary<string, SidebarAccumulator> _volumeCounters = new(StringComparer.OrdinalIgnoreCase);
-    private readonly GenerationalCache<string, PathOwners> _recentFileOwners = new(MaxRecentFileOwners, StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<ProcessKey, ProcessActivityTracker> _processes = [];
+    private readonly Dictionary<int, RateWindow> _diskTraffic = [];
+    private readonly Dictionary<string, RateWindow> _volumeTraffic = new(StringComparer.OrdinalIgnoreCase);
+    private readonly RecentFileOwners _recentFileOwners = new();
     private readonly Queue<ThroughputPoint> _history;
 
     private DateTimeOffset? _lastSnapshotUtc;
@@ -118,9 +32,9 @@ public sealed class IoMetricsAggregator
         int smoothingWindowSlots = 2,
         int maxTrackedProcesses = 1000)
     {
-        if (maxHistoryPoints <= 0) throw new ArgumentOutOfRangeException(nameof(maxHistoryPoints));
-        if (smoothingWindowSlots <= 0) throw new ArgumentOutOfRangeException(nameof(smoothingWindowSlots));
-        if (maxTrackedProcesses <= 0) throw new ArgumentOutOfRangeException(nameof(maxTrackedProcesses));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxHistoryPoints);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(smoothingWindowSlots);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxTrackedProcesses);
 
         _maxHistoryPoints = maxHistoryPoints;
         _smoothingWindowSlots = smoothingWindowSlots;
@@ -142,26 +56,12 @@ public sealed class IoMetricsAggregator
         {
             if (match.ResolvedDiskNumber >= 0)
             {
-                if (!_diskCounters.TryGetValue(match.ResolvedDiskNumber, out var diskCounter))
-                {
-                    diskCounter = new SidebarAccumulator(_smoothingWindowSlots);
-                    _diskCounters[match.ResolvedDiskNumber] = diskCounter;
-                }
-
-                if (operation == IoOperation.Read) diskCounter.PendingReadBytes += bytes;
-                else diskCounter.PendingWriteBytes += bytes;
+                AddTrafficLocked(_diskTraffic, match.ResolvedDiskNumber, operation, bytes);
             }
 
             if (match.VolumeKey is { } volumeKey)
             {
-                if (!_volumeCounters.TryGetValue(volumeKey, out var volCounter))
-                {
-                    volCounter = new SidebarAccumulator(_smoothingWindowSlots);
-                    _volumeCounters[volumeKey] = volCounter;
-                }
-
-                if (operation == IoOperation.Read) volCounter.PendingReadBytes += bytes;
-                else volCounter.PendingWriteBytes += bytes;
+                AddTrafficLocked(_volumeTraffic, volumeKey, operation, bytes);
             }
         }
     }
@@ -180,12 +80,9 @@ public sealed class IoMetricsAggregator
         ArgumentNullException.ThrowIfNull(identity);
 
         long bytes = Math.Max(0, ioEvent.TransferSizeBytes);
-        var key = identity.Key;
-
         lock (_sync)
         {
             _totalCapturedEvents++;
-
             if (ioEvent.Operation == IoOperation.Read)
             {
                 _sessionCumulativeReadBytes += bytes;
@@ -195,68 +92,8 @@ public sealed class IoMetricsAggregator
                 _sessionCumulativeWriteBytes += bytes;
             }
 
-            // 记录非 System 进程对具体文件的访问，供后续 System (PID 4) 缓存刷写反查归属
-            if (!string.IsNullOrWhiteSpace(match.DisplayPath) && !match.DisplayPath.Contains('<'))
-            {
-                if (identity.ProcessId > 4)
-                {
-                    RecordFileOwnerLocked(match.DisplayPath, identity, ioEvent.Operation, ioEvent.TimestampUtc);
-                }
-                else if (identity.ProcessId == 4)
-                {
-                    var pathHint = FindFileOwnerLocked(match.DisplayPath, ioEvent.Operation, ioEvent.TimestampUtc);
-                    ownerHint = FileOwnerHint.Choose(ioEvent.Operation, ownerHint, pathHint);
-                }
-            }
-
-            string? resolvedOwnerHint = ownerHint?.Format(ioEvent.Operation);
-
-            if (!_processes.TryGetValue(key, out var acc))
-            {
-                if (!TryAdoptUnresolvedServiceRowLocked(key, identity, out acc))
-                {
-                    EvictStaleProcessIfNeededLocked();
-                    acc = new ProcessAccumulator(identity, _smoothingWindowSlots);
-                    _processes[key] = acc;
-                }
-            }
-            else if (ShouldUpgradeIdentity(acc.Identity, identity))
-            {
-                acc.Identity = identity;
-            }
-
-            if (ioEvent.Operation == IoOperation.Read)
-            {
-                acc.PendingReadBytes += bytes;
-                acc.PendingReadOps++;
-                acc.CumulativeReadBytes += bytes;
-                acc.CumulativeReadOps++;
-            }
-            else
-            {
-                acc.PendingWriteBytes += bytes;
-                acc.PendingWriteOps++;
-                acc.CumulativeWriteBytes += bytes;
-                acc.CumulativeWriteOps++;
-            }
-
-            if (ioEvent.ElapsedTimeMs > 0 && !double.IsNaN(ioEvent.ElapsedTimeMs) && !double.IsInfinity(ioEvent.ElapsedTimeMs))
-            {
-                acc.PendingLatencySumMs += ioEvent.ElapsedTimeMs;
-                acc.PendingLatencySamples++;
-            }
-
-            if (ioEvent.TimestampUtc >= acc.LastActiveUtc)
-            {
-                acc.LastActiveUtc = ioEvent.TimestampUtc;
-            }
-
-            if (!string.IsNullOrWhiteSpace(match.DisplayPath))
-            {
-                acc.LastFilePath = match.DisplayPath;
-                RecordFileLocked(acc, match.DisplayPath, ioEvent.Operation, bytes, ioEvent.TimestampUtc, resolvedOwnerHint);
-            }
-
+            string? resolvedOwnerHint = CorrelateOwnerLocked(in ioEvent, match.DisplayPath, identity, ownerHint)?.Format(ioEvent.Operation);
+            GetTrackerLocked(identity).Record(in ioEvent, bytes, match.DisplayPath, resolvedOwnerHint);
             return resolvedOwnerHint;
         }
     }
@@ -269,24 +106,11 @@ public sealed class IoMetricsAggregator
         lock (_sync)
         {
             _lastSnapshotUtc = nowUtc;
-
-            foreach (var acc in _processes.Values)
+            foreach (var window in _processes.Values.Select(static process => process.Window)
+                         .Concat(_diskTraffic.Values)
+                         .Concat(_volumeTraffic.Values))
             {
-                acc.ResetPending();
-                acc.RecentBuckets.Clear();
-            }
-
-            ResetSidebarWindow(_diskCounters.Values);
-            ResetSidebarWindow(_volumeCounters.Values);
-        }
-
-        static void ResetSidebarWindow(IEnumerable<SidebarAccumulator> counters)
-        {
-            foreach (var counter in counters)
-            {
-                counter.PendingReadBytes = 0;
-                counter.PendingWriteBytes = 0;
-                counter.RecentBuckets.Clear();
+                window.Clear();
             }
         }
     }
@@ -296,12 +120,12 @@ public sealed class IoMetricsAggregator
     {
         lock (_sync)
         {
-            foreach (var acc in _processes.Values)
+            foreach (var process in _processes.Values)
             {
-                if (string.IsNullOrWhiteSpace(acc.Identity.FileDescription) &&
-                    string.Equals(acc.Identity.ExecutablePath, executablePath, StringComparison.OrdinalIgnoreCase))
+                if (string.IsNullOrWhiteSpace(process.Identity.FileDescription) &&
+                    string.Equals(process.Identity.ExecutablePath, executablePath, StringComparison.OrdinalIgnoreCase))
                 {
-                    acc.Identity = acc.Identity with { FileDescription = fileDescription };
+                    process.Identity = process.Identity with { FileDescription = fileDescription };
                 }
             }
         }
@@ -319,132 +143,32 @@ public sealed class IoMetricsAggregator
                 : 1.0;
             _lastSnapshotUtc = nowUtc;
 
-            double totalReadBps = 0;
-            double totalWriteBps = 0;
-            double totalReadIops = 0;
-            double totalWriteIops = 0;
             int activeProcessCount = 0;
-
+            var point = new ThroughputPoint(nowUtc, 0, 0, 0, 0);
             var summaries = new List<ProcessActivitySummary>(_processes.Count);
-
-            foreach (var (key, acc) in _processes)
+            foreach (var (key, process) in _processes)
             {
-                var bucket = new WindowBucket(
-                    elapsedSeconds,
-                    acc.PendingReadBytes,
-                    acc.PendingWriteBytes,
-                    acc.PendingReadOps,
-                    acc.PendingWriteOps,
-                    acc.PendingLatencySumMs,
-                    acc.PendingLatencySamples);
-
-                if (acc.RecentBuckets.Count >= _smoothingWindowSlots)
-                {
-                    acc.RecentBuckets.Dequeue();
-                }
-                acc.RecentBuckets.Enqueue(bucket);
-
-                acc.ResetPending();
-
-                double windowDuration = 0;
-                long windowReadBytes = 0;
-                long windowWriteBytes = 0;
-                long windowReadOps = 0;
-                long windowWriteOps = 0;
-                double windowLatencySum = 0;
-                long windowLatencySamples = 0;
-
-                foreach (var b in acc.RecentBuckets)
-                {
-                    windowDuration += b.DurationSeconds;
-                    windowReadBytes += b.ReadBytes;
-                    windowWriteBytes += b.WriteBytes;
-                    windowReadOps += b.ReadOps;
-                    windowWriteOps += b.WriteOps;
-                    windowLatencySum += b.LatencySumMs;
-                    windowLatencySamples += b.LatencySamples;
-                }
-
-                windowDuration = Math.Max(0.1, windowDuration);
-                double readBps = windowReadBytes / windowDuration;
-                double writeBps = windowWriteBytes / windowDuration;
-                double readIops = windowReadOps / windowDuration;
-                double writeIops = windowWriteOps / windowDuration;
-                double avgLatency = windowLatencySamples > 0
-                    ? windowLatencySum / windowLatencySamples
-                    : 0;
-
-                if (readBps > 0 || writeBps > 0 || readIops > 0 || writeIops > 0)
-                {
-                    activeProcessCount++;
-                }
-
-                totalReadBps += readBps;
-                totalWriteBps += writeBps;
-                totalReadIops += readIops;
-                totalWriteIops += writeIops;
-
-                var activeFiles = acc.Files
-                    .OrderByDescending(kv => kv.Value.LastActiveUtc)
-                    .ThenByDescending(kv => kv.Value.ReadBytes + kv.Value.WriteBytes)
-                    .Take(TopFilesPerSnapshot)
-                    .Select(kv => new FileActivityEntry(
-                        kv.Key,
-                        kv.Value.ReadBytes,
-                        kv.Value.WriteBytes,
-                        kv.Value.ReadOps,
-                        kv.Value.WriteOps,
-                        kv.Value.LastActiveUtc,
-                        kv.Value.AttributedOwnerHint))
-                    .ToArray();
-
-                summaries.Add(new ProcessActivitySummary
-                {
-                    Key = key,
-                    Identity = acc.Identity,
-                    ReadBytesPerSec = readBps,
-                    WriteBytesPerSec = writeBps,
-                    ReadIops = readIops,
-                    WriteIops = writeIops,
-                    CumulativeReadBytes = acc.CumulativeReadBytes,
-                    CumulativeWriteBytes = acc.CumulativeWriteBytes,
-                    CumulativeOperations = acc.CumulativeReadOps + acc.CumulativeWriteOps,
-                    AverageLatencyMs = avgLatency,
-                    PrimaryFilePath = activeFiles.Length > 0 ? activeFiles[0].FilePath : acc.LastFilePath,
-                    PrimaryFileOwnerHint = activeFiles.Length > 0 ? activeFiles[0].AttributedOwnerHint : null,
-                    ActiveFiles = activeFiles,
-                    LastActiveUtc = acc.LastActiveUtc
-                });
+                var rates = process.Window.Advance(elapsedSeconds);
+                activeProcessCount += rates.IsActive ? 1 : 0;
+                point = new ThroughputPoint(
+                    nowUtc,
+                    point.ReadBytesPerSec + rates.ReadBytesPerSec,
+                    point.WriteBytesPerSec + rates.WriteBytesPerSec,
+                    point.ReadIops + rates.ReadIops,
+                    point.WriteIops + rates.WriteIops);
+                summaries.Add(process.CreateSummary(key, rates));
             }
 
-            summaries.Sort((a, b) =>
-            {
-                int cmp = b.TotalBytesPerSec.CompareTo(a.TotalBytesPerSec);
-                if (cmp != 0) return cmp;
-                cmp = b.TotalIops.CompareTo(a.TotalIops);
-                if (cmp != 0) return cmp;
-                cmp = b.LastActiveUtc.CompareTo(a.LastActiveUtc);
-                if (cmp != 0) return cmp;
-                return b.CumulativeTotalBytes.CompareTo(a.CumulativeTotalBytes);
-            });
-
-            var point = new ThroughputPoint(nowUtc, totalReadBps, totalWriteBps, totalReadIops, totalWriteIops);
-            if (_history.Count >= _maxHistoryPoints)
-            {
-                _history.Dequeue();
-            }
-            _history.Enqueue(point);
-
-            var diskBadges = ComputeSidebarBadgesLocked(_diskCounters, elapsedSeconds);
-            var volumeBadges = ComputeSidebarBadgesLocked(_volumeCounters, elapsedSeconds, StringComparer.OrdinalIgnoreCase);
+            summaries.Sort(CompareByActivity);
+            AppendHistoryLocked(point);
 
             return new MetricsSnapshot
             {
                 TimestampUtc = nowUtc,
-                TotalReadBytesPerSec = totalReadBps,
-                TotalWriteBytesPerSec = totalWriteBps,
-                TotalReadIops = totalReadIops,
-                TotalWriteIops = totalWriteIops,
+                TotalReadBytesPerSec = point.ReadBytesPerSec,
+                TotalWriteBytesPerSec = point.WriteBytesPerSec,
+                TotalReadIops = point.ReadIops,
+                TotalWriteIops = point.WriteIops,
                 SessionCumulativeReadBytes = _sessionCumulativeReadBytes,
                 SessionCumulativeWriteBytes = _sessionCumulativeWriteBytes,
                 ActiveProcessCount = activeProcessCount,
@@ -454,8 +178,8 @@ public sealed class IoMetricsAggregator
                 QueueDroppedEvents = queueDroppedEvents,
                 Processes = summaries,
                 History = _history.ToArray(),
-                DiskBadges = diskBadges,
-                VolumeBadges = volumeBadges
+                DiskBadges = TakeBadges(_diskTraffic, elapsedSeconds),
+                VolumeBadges = TakeBadges(_volumeTraffic, elapsedSeconds)
             };
         }
     }
@@ -466,8 +190,8 @@ public sealed class IoMetricsAggregator
         {
             _processes.Clear();
             _history.Clear();
-            _diskCounters.Clear();
-            _volumeCounters.Clear();
+            _diskTraffic.Clear();
+            _volumeTraffic.Clear();
             _recentFileOwners.Clear();
             _lastSnapshotUtc = null;
             _sessionCumulativeReadBytes = 0;
@@ -476,74 +200,95 @@ public sealed class IoMetricsAggregator
         }
     }
 
-    private Dictionary<TKey, DiskActivityBadge> ComputeSidebarBadgesLocked<TKey>(
-        Dictionary<TKey, SidebarAccumulator> counters,
-        double elapsedSeconds,
-        IEqualityComparer<TKey>? comparer = null)
+    private void AddTrafficLocked<TKey>(Dictionary<TKey, RateWindow> traffic, TKey key, IoOperation operation, long bytes)
         where TKey : notnull
     {
-        var result = comparer is null
-            ? new Dictionary<TKey, DiskActivityBadge>(counters.Count)
-            : new Dictionary<TKey, DiskActivityBadge>(counters.Count, comparer);
-
-        foreach (var (key, acc) in counters)
+        if (!traffic.TryGetValue(key, out var window))
         {
-            if (acc.RecentBuckets.Count >= _smoothingWindowSlots)
-            {
-                acc.RecentBuckets.Dequeue();
-            }
-
-            acc.RecentBuckets.Enqueue(new SidebarBucket(elapsedSeconds, acc.PendingReadBytes, acc.PendingWriteBytes));
-            acc.PendingReadBytes = 0;
-            acc.PendingWriteBytes = 0;
-
-            double duration = 0;
-            long read = 0;
-            long write = 0;
-            foreach (var b in acc.RecentBuckets)
-            {
-                duration += b.DurationSeconds;
-                read += b.ReadBytes;
-                write += b.WriteBytes;
-            }
-
-            duration = Math.Max(0.1, duration);
-            result[key] = new DiskActivityBadge(read / duration, write / duration);
+            traffic[key] = window = new RateWindow(_smoothingWindowSlots);
         }
 
-        return result;
+        window.Pending.AddTransfer(operation, bytes);
     }
 
+    private static Dictionary<TKey, DiskActivityBadge> TakeBadges<TKey>(Dictionary<TKey, RateWindow> traffic, double elapsedSeconds)
+        where TKey : notnull
+    {
+        var badges = new Dictionary<TKey, DiskActivityBadge>(traffic.Count, traffic.Comparer);
+        foreach (var (key, window) in traffic)
+        {
+            var rates = window.Advance(elapsedSeconds);
+            badges[key] = new DiskActivityBadge(rates.ReadBytesPerSec, rates.WriteBytesPerSec);
+        }
+
+        return badges;
+    }
+
+    private void AppendHistoryLocked(ThroughputPoint point)
+    {
+        if (_history.Count >= _maxHistoryPoints)
+        {
+            _history.Dequeue();
+        }
+
+        _history.Enqueue(point);
+    }
+
+    private static int CompareByActivity(ProcessActivitySummary a, ProcessActivitySummary b)
+    {
+        int result = b.TotalBytesPerSec.CompareTo(a.TotalBytesPerSec);
+        result = result != 0 ? result : b.TotalIops.CompareTo(a.TotalIops);
+        result = result != 0 ? result : b.LastActiveUtc.CompareTo(a.LastActiveUtc);
+        return result != 0 ? result : b.CumulativeTotalBytes.CompareTo(a.CumulativeTotalBytes);
+    }
+
+    /// <summary>普通进程的访问记入路径归属表；System (PID 4) 的缓存刷写则反查，与 ETW 层给出的线索比较后取更可信者。</summary>
+    private FileOwnerHint? CorrelateOwnerLocked(in DiskIoEvent ioEvent, string path, ProcessIdentity identity, FileOwnerHint? ownerHint)
+    {
+        // “<原始扇区>” 之类的占位说明不是真正的文件
+        if (string.IsNullOrWhiteSpace(path) || path.Contains('<'))
+        {
+            return ownerHint;
+        }
+
+        if (identity.ProcessId == 4)
+        {
+            var pathHint = _recentFileOwners.Find(path, ioEvent.Operation, ioEvent.TimestampUtc);
+            return FileOwnerHint.Choose(ioEvent.Operation, ownerHint, pathHint);
+        }
+
+        if (identity.ProcessId > 4)
+        {
+            _recentFileOwners.Record(path, identity, ioEvent.Operation, ioEvent.TimestampUtc);
+        }
+
+        return ownerHint;
+    }
+
+    private ProcessActivityTracker GetTrackerLocked(ProcessIdentity identity)
+    {
+        var key = identity.Key;
+        if (_processes.TryGetValue(key, out var process))
+        {
+            process.UpgradeIdentity(identity);
+            return process;
+        }
+
+        if (!TryAdoptUnresolvedServiceRowLocked(key, identity, out process))
+        {
+            EvictStaleProcessIfNeededLocked();
+            _processes[key] = process = new ProcessActivityTracker(identity, _smoothingWindowSlots);
+        }
+
+        return process;
+    }
+
+    /// <summary>优先淘汰已空闲且最久未活跃的进程，防止长时间运行内存无限增长。</summary>
     private void EvictStaleProcessIfNeededLocked()
     {
-        if (_processes.Count < _maxTrackedProcesses)
+        if (_processes.Count >= _maxTrackedProcesses)
         {
-            return;
-        }
-
-        // 优先淘汰已空闲且最久未活跃的进程，防止长时间运行内存无限增长
-        ProcessKey? victimKey = null;
-        DateTimeOffset oldestTime = DateTimeOffset.MaxValue;
-        bool victimIsActive = true;
-
-        foreach (var (key, acc) in _processes)
-        {
-            bool isActive = acc.PendingReadBytes > 0 || acc.PendingWriteBytes > 0 ||
-                            acc.RecentBuckets.Any(b => b.ReadBytes > 0 || b.WriteBytes > 0);
-
-            if (!victimKey.HasValue ||
-                (victimIsActive && !isActive) ||
-                (victimIsActive == isActive && acc.LastActiveUtc < oldestTime))
-            {
-                victimKey = key;
-                victimIsActive = isActive;
-                oldestTime = acc.LastActiveUtc;
-            }
-        }
-
-        if (victimKey.HasValue)
-        {
-            _processes.Remove(victimKey.Value);
+            _processes.Remove(_processes.MinBy(static p => (p.Value.Window.HasTraffic, p.Value.LastActiveUtc)).Key);
         }
     }
 
@@ -554,9 +299,9 @@ public sealed class IoMetricsAggregator
     private bool TryAdoptUnresolvedServiceRowLocked(
         ProcessKey serviceKey,
         ProcessIdentity identity,
-        [NotNullWhen(true)] out ProcessAccumulator? accumulator)
+        [NotNullWhen(true)] out ProcessActivityTracker? process)
     {
-        accumulator = null;
+        process = null;
         if (string.IsNullOrEmpty(serviceKey.ServiceKey) || identity.IsSharedServiceHost || identity.ProcessStartTimeTicks == 0)
         {
             return false;
@@ -571,114 +316,7 @@ public sealed class IoMetricsAggregator
 
         _processes.Remove(unresolvedKey);
         unresolved.Identity = identity;
-        _processes[serviceKey] = unresolved;
-        accumulator = unresolved;
+        _processes[serviceKey] = process = unresolved;
         return true;
-    }
-
-    private void RecordFileOwnerLocked(string filePath, ProcessIdentity owner, IoOperation operation, DateTimeOffset timestampUtc)
-    {
-        if (!_recentFileOwners.TryGetValue(filePath, out var owners))
-        {
-            owners = new PathOwners();
-            _recentFileOwners.Set(filePath, owners);
-        }
-
-        if (operation == IoOperation.Write)
-        {
-            owners.Writer = owner;
-            owners.WriterSeenUtc = timestampUtc;
-        }
-        else
-        {
-            owners.Reader = owner;
-            owners.ReaderSeenUtc = timestampUtc;
-        }
-    }
-
-    private FileOwnerHint? FindFileOwnerLocked(string filePath, IoOperation operation, DateTimeOffset timestampUtc)
-    {
-        if (!_recentFileOwners.TryGetValue(filePath, out var owners))
-        {
-            return null;
-        }
-
-        FileOwnerHint? writer = owners.Writer is not null && timestampUtc - owners.WriterSeenUtc <= FileOwnerHintWindow
-            ? new FileOwnerHint(owners.Writer, FileAccessRole.Writer)
-            : null;
-        FileOwnerHint? reader = owners.Reader is not null && timestampUtc - owners.ReaderSeenUtc <= FileOwnerHintWindow
-            ? new FileOwnerHint(owners.Reader, FileAccessRole.Reader)
-            : null;
-
-        return FileOwnerHint.Choose(operation, writer, reader);
-    }
-
-    private static void RecordFileLocked(
-        ProcessAccumulator acc,
-        string filePath,
-        IoOperation operation,
-        long bytes,
-        DateTimeOffset timestampUtc,
-        string? ownerHint)
-    {
-        if (!acc.Files.TryGetValue(filePath, out var fileAcc))
-        {
-            if (acc.Files.Count >= MaxFilesPerProcess)
-            {
-                string? oldestKey = null;
-                DateTimeOffset oldestTime = DateTimeOffset.MaxValue;
-                foreach (var kv in acc.Files)
-                {
-                    if (kv.Value.LastActiveUtc < oldestTime)
-                    {
-                        oldestTime = kv.Value.LastActiveUtc;
-                        oldestKey = kv.Key;
-                    }
-                }
-
-                if (oldestKey is not null)
-                {
-                    acc.Files.Remove(oldestKey);
-                }
-            }
-
-            fileAcc = new FileAccumulator();
-            acc.Files[filePath] = fileAcc;
-        }
-
-        if (operation == IoOperation.Read)
-        {
-            fileAcc.ReadBytes += bytes;
-            fileAcc.ReadOps++;
-        }
-        else
-        {
-            fileAcc.WriteBytes += bytes;
-            fileAcc.WriteOps++;
-        }
-
-        if (timestampUtc >= fileAcc.LastActiveUtc)
-        {
-            fileAcc.LastActiveUtc = timestampUtc;
-        }
-
-        if (!string.IsNullOrWhiteSpace(ownerHint))
-        {
-            fileAcc.AttributedOwnerHint = ownerHint;
-        }
-    }
-
-    private static bool ShouldUpgradeIdentity(ProcessIdentity existing, ProcessIdentity incoming)
-    {
-        if (string.IsNullOrWhiteSpace(existing.ExecutablePath) && !string.IsNullOrWhiteSpace(incoming.ExecutablePath))
-            return true;
-        if (string.IsNullOrWhiteSpace(existing.CommandLine) && !string.IsNullOrWhiteSpace(incoming.CommandLine))
-            return true;
-        if (string.IsNullOrWhiteSpace(existing.ServiceDisplayName) && !string.IsNullOrWhiteSpace(incoming.ServiceDisplayName))
-            return true;
-        if (string.IsNullOrWhiteSpace(existing.FileDescription) && !string.IsNullOrWhiteSpace(incoming.FileDescription))
-            return true;
-        // 宿主承载的服务可能随时增减，必须及时更新，否则“禁止终止共享宿主”会依据过期信息判断
-        return !string.Equals(existing.SharedHostServices, incoming.SharedHostServices, StringComparison.Ordinal);
     }
 }

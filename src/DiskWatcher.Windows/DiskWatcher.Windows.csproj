@@ -16,9 +16,8 @@
       供合并 ETL 文件、解析 PDB 符号等功能使用；本项目的实时私有会话完全由系统自带的 advapi32 提供。
     -->
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent"
-                      Version="4.0.2"
                       ExcludeAssets="build;buildTransitive"
                       PrivateAssets="build;buildTransitive;contentfiles;analyzers" />
-    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.16" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" />
   </ItemGroup>
 </Project>

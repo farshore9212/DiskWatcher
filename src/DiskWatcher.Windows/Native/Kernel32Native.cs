@@ -11,8 +11,6 @@ internal static class Kernel32Native
     public const uint FILE_SHARE_DELETE = 0x00000004;
     public const uint OPEN_EXISTING = 3;
 
-    public const int ERROR_NO_MORE_FILES = 18;
-    public const int ERROR_INSUFFICIENT_BUFFER = 122;
     public const int ERROR_MORE_DATA = 234;
 
     public const uint IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = 0x00560000;

@@ -9,4 +9,25 @@
     <Product>DiskWatcher</Product>
     <Description>Windows 硬盘实时读写监控应用（基于 ETW 内核磁盘/文件追踪与服务标签解析）</Description>
   </PropertyGroup>
+
+  <PropertyGroup Label="代码检查">
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- 依赖包日后被发现漏洞时只提醒，不应让原本能编译的代码突然编译失败 -->
+    <WarningsNotAsErrors>NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
+  </PropertyGroup>
+
+  <PropertyGroup Label="可复现构建">
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>
+    <!-- 编译、测试与 dotnet publish -r win-x64（单文件）的依赖保持一致，才能共用同一份锁文件 -->
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)CodeMetricsConfig.txt" Visible="false" />
+  </ItemGroup>
 </Project>

@@ -10,14 +10,12 @@ namespace DiskWatcher.Presentation.ViewModels;
 
 /// <summary>
 /// 主界面轻量化协调 ViewModel：
-/// 编排 DiskMonitorEngine 与 Sidebar / ProcessTable / ActivityLog 三个子 ViewModel，
-/// 并负责异步磁盘拓扑刷新、异步 CSV 导出、置顶窗口、诊断日志查看及进程/服务管理操作。
+/// 管理监控会话与磁盘拓扑刷新，把每秒一次的快照分发给总览、硬盘列表、应用与服务、活动日志各子 ViewModel。
 /// </summary>
 public sealed partial class MainViewModel : ObservableObject, IDisposable
 {
     private readonly IDiskTopologyProvider _topologyProvider;
     private readonly DiskMonitorEngine _engine;
-    private readonly IProcessActionService _actionService;
     private readonly DiagnosticsLogBuffer _diagnostics;
     private readonly IUiScheduler _uiScheduler;
     private readonly IUiTimer _refreshTimer;
@@ -26,16 +24,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public DiskSidebarViewModel Sidebar { get; } = new();
     public ProcessTableViewModel Processes { get; } = new();
     public ActivityLogViewModel ActivityLog { get; }
+    public TrafficOverviewViewModel Overview { get; } = new();
+    public ProcessActionsViewModel Actions { get; }
     public DiagnosticsLogBuffer Diagnostics => _diagnostics;
 
     // 视图层注入的 UI 交互回调
-    public Func<ConfirmationRequest, bool>? ConfirmAction { get; set; }
     public Func<string, string?>? PickSaveCsvPath { get; set; }
-    public Action<ProcessRowViewModel>? ShowProcessDetails { get; set; }
     public Action<DiagnosticsLogBuffer, long, long>? ShowDiagnostics { get; set; }
-
-    /// <summary>写入剪贴板；剪贴板被其他程序占用等原因导致失败时返回 false。</summary>
-    public Func<string, bool>? CopyToClipboard { get; set; }
     public Action<ThemePreference>? ApplyTheme { get; set; }
 
     [ObservableProperty]
@@ -66,51 +61,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     private bool _isTopmost;
-
-    [ObservableProperty]
-    private int _chartWindowSeconds = 60;
-
-    [ObservableProperty]
-    private bool _useLogScale;
-
-    [ObservableProperty]
-    private IReadOnlyList<ThroughputPoint> _chartPoints = [];
-
-    [ObservableProperty]
-    private bool _isChartExpanded = true;
-
-    [ObservableProperty]
-    private double _totalReadBytesPerSec;
-
-    [ObservableProperty]
-    private double _totalWriteBytesPerSec;
-
-    [ObservableProperty]
-    private double _totalIops;
-
-    [ObservableProperty]
-    private long _sessionCumulativeReadBytes;
-
-    [ObservableProperty]
-    private long _sessionCumulativeWriteBytes;
-
-    [ObservableProperty]
-    private int _activeProcessCount;
-
-    [ObservableProperty]
-    private int _totalObservedProcessCount;
-
-    [ObservableProperty]
-    private long _totalCapturedEvents;
-
-    [ObservableProperty]
-    private long _etwEventsLost;
-
-    [ObservableProperty]
-    private long _queueDroppedEvents;
-
-    [ObservableProperty]
-    private bool _hasDroppedEvents;
 
     [ObservableProperty]
     private int _selectedTabIndex;
@@ -147,7 +97,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         _topologyProvider = topologyProvider;
         _engine = engine;
-        _actionService = actionService;
         _diagnostics = diagnostics;
         _uiScheduler = uiScheduler;
 
@@ -158,6 +107,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             notification => Notification = notification,
             defaultName => PickSaveCsvPath?.Invoke(defaultName));
 
+        Actions = new ProcessActionsViewModel(
+            actionService,
+            diagnostics,
+            () => Processes.SelectedProcess,
+            _engine.RefreshServiceCatalog,
+            notification => Notification = notification);
+
         Sidebar.TargetSelected += OnTargetSelected;
         Processes.FiltersChanged += () =>
         {
@@ -167,8 +123,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
         };
 
-        _engine.MonitorError += OnEngineError;
-        _engine.MonitorStoppedUnexpectedly += OnEngineStoppedUnexpectedly;
+        _engine.MonitorError += OnMonitoringFailed;
+        _engine.MonitorStoppedUnexpectedly += OnMonitoringFailed;
 
         _refreshTimer = _uiScheduler.CreateTimer(TimeSpan.FromSeconds(1), RefreshUiSnapshot);
     }
@@ -317,32 +273,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void Notify(string message, NotificationKind kind = NotificationKind.Info) => Notification = new Notification(message, kind);
 
-    private void Notify(ActionResult result) => Notify(result.Message, result.Success ? NotificationKind.Success : NotificationKind.Error);
-
     private void ClearUiCountersOnly()
     {
         Processes.Clear();
         ActivityLog.Clear();
-        ChartPoints = [];
-        TotalReadBytesPerSec = 0;
-        TotalWriteBytesPerSec = 0;
-        TotalIops = 0;
-        SessionCumulativeReadBytes = 0;
-        SessionCumulativeWriteBytes = 0;
-        ActiveProcessCount = 0;
-        TotalObservedProcessCount = 0;
-        TotalCapturedEvents = 0;
-        EtwEventsLost = 0;
-        QueueDroppedEvents = 0;
-        HasDroppedEvents = false;
+        Overview.Clear();
     }
 
     public void ApplyPreferences(UiPreferences preferences)
     {
         Theme = preferences.Theme;
-        ChartWindowSeconds = preferences.ChartWindowSeconds;
-        UseLogScale = preferences.UseLogScale;
-        IsChartExpanded = preferences.IsChartExpanded;
+        Overview.ChartWindowSeconds = preferences.ChartWindowSeconds;
+        Overview.UseLogScale = preferences.UseLogScale;
+        Overview.IsChartExpanded = preferences.IsChartExpanded;
         IgnoreSelfIo = preferences.IgnoreSelfIo;
     }
 
@@ -350,9 +293,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public UiPreferences CapturePreferences() => new()
     {
         Theme = Theme,
-        ChartWindowSeconds = ChartWindowSeconds,
-        UseLogScale = UseLogScale,
-        IsChartExpanded = IsChartExpanded,
+        ChartWindowSeconds = Overview.ChartWindowSeconds,
+        UseLogScale = Overview.UseLogScale,
+        IsChartExpanded = Overview.IsChartExpanded,
         IgnoreSelfIo = IgnoreSelfIo
     };
 
@@ -370,7 +313,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void OpenDiagnostics()
     {
-        ShowDiagnostics?.Invoke(_diagnostics, EtwEventsLost, QueueDroppedEvents);
+        ShowDiagnostics?.Invoke(_diagnostics, Overview.EtwEventsLost, Overview.QueueDroppedEvents);
     }
 
     /// <summary>导出用户当前正在看的那个列表。</summary>
@@ -380,8 +323,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private async Task ExportProcessCsvAsync()
     {
-        string defaultName = $"DiskWatcher_Processes_{DateTime.Now:yyyyMMdd_HHmmss}.csv";
-        string? filePath = PickSaveCsvPath?.Invoke(defaultName);
+        string? filePath = PickSaveCsvPath?.Invoke(CsvExporter.CreateFileName("Processes", DateTime.Now));
         if (string.IsNullOrWhiteSpace(filePath))
         {
             return;
@@ -400,72 +342,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private void OpenDetails(ProcessRowViewModel? row)
-    {
-        var target = row ?? Processes.SelectedProcess;
-        if (target is not null)
-        {
-            target.SyncActiveFilesInPlace();
-            ShowProcessDetails?.Invoke(target);
-        }
-    }
-
-    [RelayCommand]
-    private void OpenExecutableFolder(ProcessRowViewModel? row)
-    {
-        var target = row ?? Processes.SelectedProcess;
-        if (target is null || string.IsNullOrWhiteSpace(target.ExecutablePath))
-        {
-            Notify("该条目没有可定位的程序路径");
-            return;
-        }
-
-        ReportOpenResult(_actionService.OpenFileLocation(target.ExecutablePath));
-    }
-
-    /// <summary>
-    /// 打开指定文件所在文件夹。路径为空说明原条目已从列表中移除，此时绝不能改用其他条目的路径，否则会打开错误的文件夹。
-    /// </summary>
-    [RelayCommand]
-    private void OpenActiveFileFolder(string? filePath)
-    {
-        if (string.IsNullOrWhiteSpace(filePath) || filePath.Contains('<'))
-        {
-            Notify("该条目暂无具体的文件路径");
-            return;
-        }
-
-        ReportOpenResult(_actionService.OpenFileLocation(filePath));
-    }
-
-    /// <summary>资源管理器窗口弹出本身就是反馈，只有失败时才需要提示。</summary>
-    private void ReportOpenResult(ActionResult result)
-    {
-        if (!result.Success)
-        {
-            Notify(result);
-        }
-    }
-
-    [RelayCommand]
-    private void CopyText(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return;
-        }
-
-        if (CopyToClipboard?.Invoke(text) == true)
-        {
-            Notify("已复制到剪贴板", NotificationKind.Success);
-        }
-        else
-        {
-            Notify("复制失败：剪贴板正被其他程序占用，请稍后重试", NotificationKind.Error);
-        }
-    }
-
-    [RelayCommand]
     private void FilterByLogProcess(ActivityLogEntry? entry)
     {
         var target = entry ?? ActivityLog.SelectedEntry;
@@ -478,112 +354,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         SelectedTabIndex = 0;
     }
 
-    [RelayCommand]
-    private void TerminateProcess(ProcessRowViewModel? row)
+    /// <summary>启动失败，或会话运行中意外中断。引擎在后台线程上通知。</summary>
+    private void OnMonitoringFailed(string reason) => _uiScheduler.Post(() =>
     {
-        var target = row ?? Processes.SelectedProcess;
-        if (target is null)
-        {
-            return;
-        }
-
-        if (!target.CanTerminateProcess)
-        {
-            Notify(
-                target.Identity.IsSharedServiceHost
-                    ? $"无法终止 {target.DisplayName}：该进程同时承载多个 Windows 服务（{target.SharedHostServices}），请改用“停止服务”"
-                    : $"无法终止受保护的系统关键进程：{target.DisplayName}",
-                NotificationKind.Error);
-            return;
-        }
-
-        string prompt = target.Category == ProcessCategory.WindowsService
-            ? $"将强行终止 {target.ProcessName} (PID {target.ProcessId})，它承载着服务“{target.DisplayName}”。\n建议优先使用“停止服务”。"
-            : $"将终止 {target.DisplayName} (PID {target.ProcessId})，其中未保存的数据可能会丢失。";
-
-        // 确认框打开期间该行仍会刷新，必须终止用户确认时看到的那个进程
-        var identity = target.Identity;
-        if (ConfirmAction is not null && !ConfirmAction(new ConfirmationRequest("终止这个进程？", prompt, "终止进程")))
-        {
-            return;
-        }
-
-        Notify(_actionService.TerminateProcess(identity));
-    }
-
-    [RelayCommand]
-    private Task StopServiceAsync(ProcessRowViewModel? row) => ControlServiceAsync(
-        row,
-        "停止",
-        dependents => $"以下正在运行的服务依赖它，将一并停止：\n{dependents}",
-        serviceName => _actionService.StopServiceAsync(serviceName));
-
-    [RelayCommand]
-    private Task RestartServiceAsync(ProcessRowViewModel? row) => ControlServiceAsync(
-        row,
-        "重启",
-        dependents => $"以下正在运行的服务依赖它，将先停止、重启完成后再自动恢复：\n{dependents}",
-        serviceName => _actionService.RestartServiceAsync(serviceName));
-
-    private async Task ControlServiceAsync(
-        ProcessRowViewModel? row,
-        string action,
-        Func<string, string> describeDependents,
-        Func<string, Task<ActionResult>> operation)
-    {
-        var target = row ?? Processes.SelectedProcess;
-        if (target is null || !target.CanControlService || string.IsNullOrWhiteSpace(target.ServiceName))
-        {
-            Notify("选中的条目不是可独立控制的 Windows 服务");
-            return;
-        }
-
-        string serviceName = target.ServiceName;
-        string prompt = $"将{action}“{target.DisplayName}”。";
-        try
-        {
-            var dependents = await _actionService.GetActiveDependentServicesAsync(serviceName);
-            if (dependents.Count > 0)
-            {
-                string list = string.Join('\n', dependents.Select(d => $"  • {d.DisplayName} ({d.ServiceName})"));
-                prompt += $"\n\n{describeDependents(list)}";
-            }
-        }
-        catch (Exception ex)
-        {
-            _diagnostics.Error("Actions", $"查询服务 {serviceName} 的依赖关系失败：{ex.Message}");
-            Notify($"无法确认哪些服务依赖 {serviceName}，已取消{action}：{ex.Message}", NotificationKind.Error);
-            return;
-        }
-
-        if (ConfirmAction is not null && !ConfirmAction(new ConfirmationRequest($"{action}这个服务？", prompt, $"{action}服务")))
-        {
-            return;
-        }
-
-        Notify($"正在{action}服务 {serviceName}...");
-        var result = await operation(serviceName);
-        await Task.Run(_engine.RefreshServiceCatalog);
-        Notify(result);
-    }
-
-    private void OnEngineError(string message)
-    {
-        _uiScheduler.Post(() =>
-        {
-            ErrorBannerMessage = message;
-            SyncMonitoringState();
-        });
-    }
-
-    private void OnEngineStoppedUnexpectedly(string reason)
-    {
-        _uiScheduler.Post(() =>
-        {
-            ErrorBannerMessage = reason;
-            SyncMonitoringState();
-        });
-    }
+        ErrorBannerMessage = reason;
+        SyncMonitoringState();
+    });
 
     private void RefreshUiSnapshot()
     {
@@ -594,24 +370,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         var snapshot = _engine.TakeSnapshot(DateTimeOffset.UtcNow);
-
-        TotalReadBytesPerSec = snapshot.TotalReadBytesPerSec;
-        TotalWriteBytesPerSec = snapshot.TotalWriteBytesPerSec;
-        TotalIops = snapshot.TotalReadIops + snapshot.TotalWriteIops;
-        SessionCumulativeReadBytes = snapshot.SessionCumulativeReadBytes;
-        SessionCumulativeWriteBytes = snapshot.SessionCumulativeWriteBytes;
-        ActiveProcessCount = snapshot.ActiveProcessCount;
-        TotalObservedProcessCount = snapshot.TotalObservedProcessCount;
-        TotalCapturedEvents = snapshot.TotalCapturedEvents;
-        EtwEventsLost = snapshot.EtwEventsLost;
-        QueueDroppedEvents = snapshot.QueueDroppedEvents;
-        HasDroppedEvents = snapshot.EtwEventsLost > 0 || snapshot.QueueDroppedEvents > 0;
-
-        if (IsChartExpanded)
-        {
-            ChartPoints = snapshot.History;
-        }
-
+        Overview.Apply(snapshot);
         Sidebar.UpdateBadges(snapshot);
         Processes.ApplySnapshot(snapshot.Processes);
 
@@ -625,8 +384,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         _refreshTimer.Stop();
         Sidebar.TargetSelected -= OnTargetSelected;
-        _engine.MonitorError -= OnEngineError;
-        _engine.MonitorStoppedUnexpectedly -= OnEngineStoppedUnexpectedly;
+        _engine.MonitorError -= OnMonitoringFailed;
+        _engine.MonitorStoppedUnexpectedly -= OnMonitoringFailed;
         _engine.Dispose();
     }
 }

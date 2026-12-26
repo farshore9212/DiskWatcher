@@ -1,5 +1,6 @@
 using DiskWatcher.Core.Collections;
 using DiskWatcher.Core.Correlation;
+using DiskWatcher.Core.Diagnostics;
 using DiskWatcher.Core.Models;
 using DiskWatcher.Core.Processes;
 using Microsoft.Diagnostics.Tracing.Parsers;
@@ -14,7 +15,7 @@ namespace DiskWatcher.Windows.Etw;
 /// - 物理磁盘模式仅开启 DiskIO | DiskFileIO | Process | Thread，彻底剔除高频 FileIOInit 噪点；
 /// - 文件路径由 TraceEvent 按 FileKey / FileObject 还原，本类只额外维护关联进程与物理盘号线索。
 /// </summary>
-internal sealed class KernelTraceSession
+internal sealed class KernelTraceSession : IDisposable
 {
     public const int BufferSizeMegabytes = 64;
 
@@ -33,6 +34,7 @@ internal sealed class KernelTraceSession
         Action<KernelTraceSession, Exception?> OnEndedUnexpectedly);
 
     private readonly Callbacks _callbacks;
+    private readonly IDiagnosticsSink? _diagnostics;
     private readonly TraceEventSession _session;
     private readonly Thread _pumpThread;
 
@@ -44,9 +46,10 @@ internal sealed class KernelTraceSession
     private volatile bool _ended;
     private long _lastKnownEventsLost;
 
-    public KernelTraceSession(string sessionName, IoEventSource source, Callbacks callbacks)
+    public KernelTraceSession(string sessionName, IoEventSource source, Callbacks callbacks, IDiagnosticsSink? diagnostics)
     {
         _callbacks = callbacks;
+        _diagnostics = diagnostics;
         _session = new TraceEventSession(sessionName)
         {
             StopOnDispose = true,
@@ -87,26 +90,25 @@ internal sealed class KernelTraceSession
     public bool Stop(TimeSpan pumpExitTimeout)
     {
         _ended = true;
-        try
-        {
-            _session.Stop(noThrow: true);
-        }
-        catch (Exception)
-        {
-            // 会话可能已被系统或其他工具停止
-        }
-
+        IgnoreFailure("停止", () => _session.Stop(noThrow: true));
         bool exited = WaitForPumpExit(pumpExitTimeout);
+        Dispose();
+        return exited;
+    }
+
+    public void Dispose() => IgnoreFailure("释放", _session.Dispose);
+
+    /// <summary>会话可能已被系统或其他工具停止。收尾失败不影响后续启动，记录下来即可。</summary>
+    private void IgnoreFailure(string action, Action operation)
+    {
         try
         {
-            _session.Dispose();
+            operation();
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // 释放失败不影响后续启动
+            _diagnostics?.Log(DiagnosticSeverity.Warning, "ETW", $"{action} ETW 会话时出错：{ex.Message}");
         }
-
-        return exited;
     }
 
     public bool WaitForPumpExit(TimeSpan timeout) =>
@@ -121,7 +123,7 @@ internal sealed class KernelTraceSession
         }
         catch (Exception)
         {
-            // 会话已停止时无法再查询
+            // 会话已停止时无法再查询，沿用上一次的结果。每秒都会查询，因此不写日志
         }
 
         return _lastKnownEventsLost;

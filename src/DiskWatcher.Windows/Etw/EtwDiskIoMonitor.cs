@@ -83,7 +83,7 @@ public sealed class EtwDiskIoMonitor : IDiskIoMonitor
                     OnProcessStarted: process => ProcessStarted?.Invoke(process),
                     OnProcessStopped: processId => ProcessStopped?.Invoke(processId),
                     OnThreadStopped: threadId => ThreadStopped?.Invoke(threadId),
-                    OnEndedUnexpectedly: OnSessionEndedUnexpectedly));
+                    OnEndedUnexpectedly: OnSessionEndedUnexpectedly), _diagnostics);
 
                 // 必须先发布再启动泵线程，否则会话立即中断时 OnSessionEndedUnexpectedly 会找不到它
                 _activeSource = source;

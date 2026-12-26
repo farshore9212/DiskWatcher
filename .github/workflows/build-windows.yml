@@ -18,6 +18,22 @@ permissions:
   contents: read
 
 jobs:
+  # 编译器警告与静态分析在每次编译时都按错误处理（见 Directory.Build.props），这里只需检查格式
+  format:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Check formatting
+        run: dotnet format DiskWatcher.slnx --verify-no-changes
+
   build:
     runs-on: windows-latest
 
@@ -28,7 +44,7 @@ jobs:
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
+          global-json-file: global.json
 
       - name: Test & publish
         shell: pwsh
@@ -59,7 +75,7 @@ jobs:
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
+          global-json-file: global.json
 
       - name: Publish
         shell: pwsh
@@ -83,7 +99,7 @@ jobs:
   # 重新打包而不是复用 build 任务的 Artifact：Artifact 存储配额用尽时上传会失败，不应因此无法发布
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [ format, build ]
     runs-on: windows-latest
     permissions:
       contents: write
@@ -97,7 +113,7 @@ jobs:
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
+          global-json-file: global.json
 
       - name: Publish
         shell: pwsh

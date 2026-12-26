@@ -1,3 +1,4 @@
+using System.Globalization;
 using DiskWatcher.Core.Export;
 using DiskWatcher.Core.Formatting;
 using DiskWatcher.Core.Models;
@@ -8,7 +9,7 @@ namespace DiskWatcher.Core.Tests;
 public sealed class CsvAndFormattingTests
 {
     [Fact]
-    public void CsvExporter_EscapesCommasQuotesAndNewlines_AndWritesUtf8Bom()
+    public async Task CsvExporter_EscapesCommasQuotesAndNewlines_AndWritesUtf8Bom()
     {
         var summary = new ProcessActivitySummary
         {
@@ -41,8 +42,8 @@ public sealed class CsvAndFormattingTests
         string tempFile = Path.Combine(Path.GetTempPath(), $"diskwatcher_test_{Guid.NewGuid():N}.csv");
         try
         {
-            CsvExporter.WriteProcessSummariesToFile(tempFile, [summary]);
-            byte[] raw = File.ReadAllBytes(tempFile);
+            await CsvExporter.WriteProcessSummariesToFileAsync(tempFile, [summary]);
+            byte[] raw = await File.ReadAllBytesAsync(tempFile);
             Assert.True(raw.Length >= 3);
             Assert.Equal(0xEF, raw[0]);
             Assert.Equal(0xBB, raw[1]);
@@ -77,4 +78,37 @@ public sealed class CsvAndFormattingTests
     {
         Assert.Equal(expected, ByteRateFormatter.FormatLatency(ms));
     }
+
+    [Fact]
+    public async Task ActivityLogs_AreExportedOneRowPerEntry()
+    {
+        var timestamp = new DateTimeOffset(2026, 1, 2, 3, 4, 5, 678, TimeSpan.Zero);
+        ActivityLogEntry[] logs =
+        [
+            new(timestamp, ProcessCategory.WindowsService, "更新服务 (wuauserv)", "svchost.exe", 900, "wuauserv", IoOperation.Read,
+                IoEventSource.PhysicalDisk, 4096, 1.234, "C:", @"C:\a,b.txt", null),
+            new(timestamp, ProcessCategory.SystemKernel, "System", "System", 4, null, IoOperation.Write,
+                IoEventSource.LogicalFile, 8192, 0, "D:", "D:\\换行\n.txt", "写入方：app.exe")
+        ];
+
+        string path = Path.Combine(Path.GetTempPath(), $"diskwatcher_test_{Guid.NewGuid():N}.csv");
+        try
+        {
+            await CsvExporter.WriteActivityLogsToFileAsync(path, logs);
+            string csv = await File.ReadAllTextAsync(path);
+            string local = timestamp.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture);
+
+            Assert.StartsWith("时间(本地),类型,显示名称", csv, StringComparison.Ordinal);
+            Assert.Contains($"{local},服务,更新服务 (wuauserv),svchost.exe,900,wuauserv,读取,物理磁盘,4096,1.23,C:,\"C:\\a,b.txt\",", csv);
+            Assert.Contains($"{local},系统,System,System,4,,写入,逻辑文件/缓存,8192,0.00,D:,\"D:\\换行\n.txt\",写入方：app.exe", csv);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ExportFileName_SortsChronologically() =>
+        Assert.Equal("DiskWatcher_Processes_20260131_093005.csv", CsvExporter.CreateFileName("Processes", new DateTime(2026, 1, 31, 9, 30, 5)));
 }

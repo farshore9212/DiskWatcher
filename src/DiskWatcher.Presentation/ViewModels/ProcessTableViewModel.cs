@@ -6,21 +6,6 @@ using DiskWatcher.Core.Models;
 
 namespace DiskWatcher.Presentation.ViewModels;
 
-public enum CategoryFilterOption
-{
-    All = 0,
-    Application = 1,
-    WindowsService = 2,
-    SystemKernel = 3
-}
-
-public enum LogOperationFilterOption
-{
-    All = 0,
-    ReadOnly = 1,
-    WriteOnly = 2
-}
-
 /// <summary>
 /// 主进程/服务列表子 ViewModel：
 /// - 支持与 DataGrid 列头完全同步的用户自定义排序（不再与 1 秒刷新冲突）；
@@ -52,8 +37,9 @@ public sealed partial class ProcessTableViewModel : ObservableObject
     [ObservableProperty]
     private bool _isEmpty = true;
 
-    public bool HasActiveFilter =>
-        CategoryFilter != CategoryFilterOption.All || ShowOnlyActiveInWindow || !string.IsNullOrWhiteSpace(SearchText);
+    public bool HasActiveFilter => CurrentFilter.IsActive;
+
+    private ProcessFilter CurrentFilter => new(CategoryFilter.ToCategory(), ShowOnlyActiveInWindow, SearchText.Trim());
 
     /// <summary>
     /// 用户正在用鼠标瞄准列表时由视图置为 true：数值照常刷新，但行的先后次序保持不动，
@@ -110,22 +96,7 @@ public sealed partial class ProcessTableViewModel : ObservableObject
     {
         _lastAllSummaries = summaries;
 
-        // 同步裁剪已被底层聚合器淘汰的旧进程，防止 _rowLookup 长时运行泄漏
-        if (_rowLookup.Count > summaries.Count + 64)
-        {
-            var aliveKeys = new HashSet<ProcessKey>(summaries.Count);
-            for (int i = 0; i < summaries.Count; i++)
-            {
-                aliveKeys.Add(summaries[i].Key);
-            }
-
-            var staleKeys = _rowLookup.Keys.Where(k => !aliveKeys.Contains(k)).ToArray();
-            foreach (var stale in staleKeys)
-            {
-                _rowLookup.Remove(stale);
-            }
-        }
-
+        PruneStaleRows();
         RebuildVisible(keepOrder: IsOrderHeld);
     }
 
@@ -141,91 +112,67 @@ public sealed partial class ProcessTableViewModel : ObservableObject
         SelectedProcess = null;
     }
 
+    /// <summary>移除已被底层聚合器淘汰的进程，防止长时间运行内存增长。留有余量，避免每秒都重建一遍集合。</summary>
+    private void PruneStaleRows()
+    {
+        const int slack = 64;
+        if (_rowLookup.Count <= _lastAllSummaries.Count + slack)
+        {
+            return;
+        }
+
+        var alive = _lastAllSummaries.Select(static summary => summary.Key).ToHashSet();
+        foreach (var stale in _rowLookup.Keys.Where(key => !alive.Contains(key)).ToArray())
+        {
+            _rowLookup.Remove(stale);
+        }
+    }
+
     private void RebuildVisible(bool keepOrder = false)
     {
-        string search = SearchText.Trim();
-        var filtered = new List<ProcessActivitySummary>(_lastAllSummaries.Count);
-
+        var filter = CurrentFilter;
+        var summaries = new List<ProcessActivitySummary>(_lastAllSummaries.Count);
         foreach (var summary in _lastAllSummaries)
         {
-            if (ShowOnlyActiveInWindow && !summary.IsActiveInCurrentWindow)
+            if (filter.Matches(summary))
             {
-                continue;
+                summaries.Add(summary);
             }
-
-            if (CategoryFilter != CategoryFilterOption.All)
-            {
-                var expected = CategoryFilter switch
-                {
-                    CategoryFilterOption.Application => ProcessCategory.Application,
-                    CategoryFilterOption.WindowsService => ProcessCategory.WindowsService,
-                    CategoryFilterOption.SystemKernel => ProcessCategory.SystemKernel,
-                    _ => ProcessCategory.Application
-                };
-
-                if (summary.Identity.Category != expected)
-                {
-                    continue;
-                }
-            }
-
-            if (search.Length > 0 && !MatchesSearch(summary, search))
-            {
-                continue;
-            }
-
-            filtered.Add(summary);
         }
 
-        ProcessSummarySorter.Sort(filtered, SortColumn, SortDescending);
+        ProcessSummarySorter.Sort(summaries, SortColumn, SortDescending);
         if (keepOrder)
         {
-            filtered = KeepVisibleOrder(filtered);
+            summaries = KeepVisibleOrder(summaries);
         }
 
-        var desiredKeys = new HashSet<ProcessKey>(filtered.Count);
-        for (int i = 0; i < filtered.Count; i++)
+        var rows = new ProcessRowViewModel[summaries.Count];
+        for (int i = 0; i < rows.Length; i++)
         {
-            desiredKeys.Add(filtered[i].Key);
+            rows[i] = GetUpdatedRow(summaries[i]);
         }
 
-        for (int i = VisibleProcesses.Count - 1; i >= 0; i--)
-        {
-            if (!desiredKeys.Contains(VisibleProcesses[i].Key))
-            {
-                VisibleProcesses.RemoveAt(i);
-            }
-        }
-
-        var currentSelectedKey = SelectedProcess?.Key;
-        for (int targetIndex = 0; targetIndex < filtered.Count; targetIndex++)
-        {
-            var summary = filtered[targetIndex];
-            bool shouldSyncFiles = currentSelectedKey.HasValue && currentSelectedKey.Value == summary.Key;
-
-            if (!_rowLookup.TryGetValue(summary.Key, out var rowVm))
-            {
-                rowVm = new ProcessRowViewModel(summary);
-                if (shouldSyncFiles) rowVm.SyncActiveFilesInPlace();
-                _rowLookup[summary.Key] = rowVm;
-            }
-            else
-            {
-                rowVm.Apply(summary, syncFiles: shouldSyncFiles);
-            }
-
-            int currentIndex = VisibleProcesses.IndexOf(rowVm);
-            if (currentIndex < 0)
-            {
-                VisibleProcesses.Insert(targetIndex, rowVm);
-            }
-            else if (currentIndex != targetIndex)
-            {
-                VisibleProcesses.Move(currentIndex, targetIndex);
-            }
-        }
-
+        VisibleProcesses.SyncTo(rows);
         IsEmpty = VisibleProcesses.Count == 0;
+    }
+
+    private ProcessRowViewModel GetUpdatedRow(ProcessActivitySummary summary)
+    {
+        if (_rowLookup.TryGetValue(summary.Key, out var row))
+        {
+            row.Apply(summary);
+        }
+        else
+        {
+            _rowLookup[summary.Key] = row = new ProcessRowViewModel(summary);
+        }
+
+        if (SelectedProcess?.Key == summary.Key)
+        {
+            row.SyncActiveFilesInPlace();
+        }
+
+        return row;
     }
 
     /// <summary>已显示的行保持现有次序，新出现的行按排序结果追加在末尾（OrderBy 是稳定排序）。</summary>
@@ -238,34 +185,5 @@ public sealed partial class ProcessTableViewModel : ObservableObject
         }
 
         return sorted.OrderBy(s => positions.GetValueOrDefault(s.Key, int.MaxValue)).ToList();
-    }
-
-    private static bool MatchesSearch(ProcessActivitySummary summary, string search)
-    {
-        var id = summary.Identity;
-        if (id.DisplayName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-            id.ProcessName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-            id.ProcessId.ToString().Contains(search, StringComparison.Ordinal) ||
-            (id.ServiceName?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false) ||
-            (id.ServiceDisplayName?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false) ||
-            (id.ExecutablePath?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false) ||
-            (id.CommandLine?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false) ||
-            summary.PrimaryFilePath.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-            (summary.PrimaryFileOwnerHint?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false))
-        {
-            return true;
-        }
-
-        for (int i = 0; i < summary.ActiveFiles.Count; i++)
-        {
-            var f = summary.ActiveFiles[i];
-            if (f.FilePath.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-                (f.AttributedOwnerHint?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 }

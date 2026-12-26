@@ -117,27 +117,20 @@ internal static class Advapi32Native
             ServiceTag = serviceTag
         };
 
-        try
+        if (fn(IntPtr.Zero, TagInfoLevelNameFromTag, ref query) != 0 || query.Name == IntPtr.Zero)
         {
-            uint status = fn(IntPtr.Zero, TagInfoLevelNameFromTag, ref query);
-            if (status == 0 && query.Name != IntPtr.Zero)
-            {
-                try
-                {
-                    return Marshal.PtrToStringUni(query.Name);
-                }
-                finally
-                {
-                    Kernel32Native.LocalFree(query.Name);
-                }
-            }
-        }
-        catch
-        {
-            // 受保护服务或瞬态线程安全忽略
+            // 服务已停止，或标签已失效
+            return null;
         }
 
-        return null;
+        try
+        {
+            return Marshal.PtrToStringUni(query.Name);
+        }
+        finally
+        {
+            Kernel32Native.LocalFree(query.Name);
+        }
     }
 
     /// <summary>

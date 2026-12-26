@@ -11,11 +11,26 @@ namespace DiskWatcher.Presentation.ViewModels;
 /// </summary>
 public sealed partial class ProcessRowViewModel : ObservableObject
 {
-    private readonly Dictionary<string, FileActivityRowViewModel> _fileLookup = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, FileActivityRowViewModel> _fileLookup = new(StringComparer.OrdinalIgnoreCase);
 
     public ProcessKey Key { get; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DisplayName))]
+    [NotifyPropertyChangedFor(nameof(ProcessName))]
+    [NotifyPropertyChangedFor(nameof(Category))]
+    [NotifyPropertyChangedFor(nameof(CategoryLabel))]
+    [NotifyPropertyChangedFor(nameof(ServiceName))]
+    [NotifyPropertyChangedFor(nameof(ServiceDisplayName))]
+    [NotifyPropertyChangedFor(nameof(ExecutablePath))]
+    [NotifyPropertyChangedFor(nameof(CommandLine))]
+    [NotifyPropertyChangedFor(nameof(FileDescription))]
+    [NotifyPropertyChangedFor(nameof(IsCriticalSystemProcess))]
+    [NotifyPropertyChangedFor(nameof(SharedHostServices))]
+    [NotifyPropertyChangedFor(nameof(CanTerminateProcess))]
+    [NotifyPropertyChangedFor(nameof(CanControlService))]
+    [NotifyPropertyChangedFor(nameof(HasExecutablePath))]
+    [NotifyPropertyChangedFor(nameof(HostSubtitle))]
     private ProcessIdentity _identity;
 
     [ObservableProperty]
@@ -52,9 +67,11 @@ public sealed partial class ProcessRowViewModel : ObservableObject
     private double _averageLatencyMs;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasPrimaryFilePath))]
     private string _primaryFilePath = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HostSubtitle))]
     private string _primaryFileOwnerHint = string.Empty;
 
     [ObservableProperty]
@@ -112,33 +129,14 @@ public sealed partial class ProcessRowViewModel : ObservableObject
         Key = initial.Key;
         _identity = initial.Identity;
         LastSummary = initial;
-        Apply(initial, syncFiles: false);
+        Apply(initial);
     }
 
-    public void Apply(ProcessActivitySummary summary, bool syncFiles)
+    public void Apply(ProcessActivitySummary summary)
     {
         LastSummary = summary;
 
-        if (!ReferenceEquals(Identity, summary.Identity) && Identity != summary.Identity)
-        {
-            Identity = summary.Identity;
-            OnPropertyChanged(nameof(DisplayName));
-            OnPropertyChanged(nameof(ProcessName));
-            OnPropertyChanged(nameof(Category));
-            OnPropertyChanged(nameof(CategoryLabel));
-            OnPropertyChanged(nameof(ServiceName));
-            OnPropertyChanged(nameof(ServiceDisplayName));
-            OnPropertyChanged(nameof(ExecutablePath));
-            OnPropertyChanged(nameof(CommandLine));
-            OnPropertyChanged(nameof(FileDescription));
-            OnPropertyChanged(nameof(IsCriticalSystemProcess));
-            OnPropertyChanged(nameof(SharedHostServices));
-            OnPropertyChanged(nameof(CanTerminateProcess));
-            OnPropertyChanged(nameof(CanControlService));
-            OnPropertyChanged(nameof(HasExecutablePath));
-            OnPropertyChanged(nameof(HostSubtitle));
-        }
-
+        Identity = summary.Identity;
         ReadBytesPerSec = summary.ReadBytesPerSec;
         WriteBytesPerSec = summary.WriteBytesPerSec;
         TotalBytesPerSec = summary.TotalBytesPerSec;
@@ -153,68 +151,33 @@ public sealed partial class ProcessRowViewModel : ObservableObject
         LastActiveUtc = summary.LastActiveUtc;
         IsActiveInCurrentWindow = summary.IsActiveInCurrentWindow;
 
-        if (!string.Equals(PrimaryFilePath, summary.PrimaryFilePath, StringComparison.Ordinal))
-        {
-            PrimaryFilePath = summary.PrimaryFilePath;
-            OnPropertyChanged(nameof(HasPrimaryFilePath));
-        }
-
-        string ownerHint = summary.PrimaryFileOwnerHint ?? string.Empty;
-        if (!string.Equals(PrimaryFileOwnerHint, ownerHint, StringComparison.Ordinal))
-        {
-            PrimaryFileOwnerHint = ownerHint;
-            OnPropertyChanged(nameof(HostSubtitle));
-        }
-
-        if (syncFiles)
-        {
-            SyncActiveFilesInPlace();
-        }
+        PrimaryFilePath = summary.PrimaryFilePath;
+        PrimaryFileOwnerHint = summary.PrimaryFileOwnerHint ?? string.Empty;
     }
 
-    /// <summary>
-    /// 原地增量更新 ActiveFiles，保留用户选中行和右键上下文菜单。
-    /// </summary>
+    /// <summary>更新 ActiveFiles，仍在读写的文件保留原来的行。</summary>
     public void SyncActiveFilesInPlace()
     {
         var incoming = LastSummary.ActiveFiles;
-        var desiredPaths = new HashSet<string>(incoming.Count, StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < incoming.Count; i++)
+        var rows = new FileActivityRowViewModel[incoming.Count];
+        for (int i = 0; i < rows.Length; i++)
         {
-            desiredPaths.Add(incoming[i].FilePath);
-        }
-
-        for (int i = ActiveFiles.Count - 1; i >= 0; i--)
-        {
-            if (!desiredPaths.Contains(ActiveFiles[i].FilePath))
+            if (_fileLookup.TryGetValue(incoming[i].FilePath, out var row))
             {
-                _fileLookup.Remove(ActiveFiles[i].FilePath);
-                ActiveFiles.RemoveAt(i);
-            }
-        }
-
-        for (int targetIndex = 0; targetIndex < incoming.Count; targetIndex++)
-        {
-            var entry = incoming[targetIndex];
-            if (!_fileLookup.TryGetValue(entry.FilePath, out var fileVm))
-            {
-                fileVm = new FileActivityRowViewModel(entry);
-                _fileLookup[entry.FilePath] = fileVm;
+                row.Apply(incoming[i]);
             }
             else
             {
-                fileVm.Apply(entry);
+                _fileLookup[incoming[i].FilePath] = row = new FileActivityRowViewModel(incoming[i]);
             }
 
-            int currentIndex = ActiveFiles.IndexOf(fileVm);
-            if (currentIndex < 0)
-            {
-                ActiveFiles.Insert(targetIndex, fileVm);
-            }
-            else if (currentIndex != targetIndex)
-            {
-                ActiveFiles.Move(currentIndex, targetIndex);
-            }
+            rows[i] = row;
+        }
+
+        ActiveFiles.SyncTo(rows);
+        if (_fileLookup.Count > rows.Length)
+        {
+            _fileLookup = rows.ToDictionary(static row => row.FilePath, StringComparer.OrdinalIgnoreCase);
         }
     }
 }

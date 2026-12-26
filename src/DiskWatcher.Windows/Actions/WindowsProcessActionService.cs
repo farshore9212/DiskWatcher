@@ -112,25 +112,9 @@ public sealed class WindowsProcessActionService : IProcessActionService
                 : Fail(identity, error);
         }
 
-        if (DescribeIdentityMismatch(handle, identity) is { } mismatch)
+        if (FindReasonToRefuse(handle, identity) is { } reason)
         {
-            return Refuse(mismatch);
-        }
-
-        // 界面上的身份信息可能已过期，终止前以系统当前状态为准重新确认
-        if (Kernel32Native.IsProcessCritical(handle, out bool critical) && critical)
-        {
-            return Refuse(CriticalProcessMessage(identity));
-        }
-
-        _serviceCatalog.Refresh();
-        var hostedServices = _serviceCatalog.GetHostedServices(identity.ProcessId);
-        if (hostedServices.Count > 1)
-        {
-            return Refuse(SharedHostMessage(
-                identity.DisplayName,
-                identity.ProcessId,
-                string.Join(", ", hostedServices.Select(service => service.ServiceName))));
+            return Refuse(reason);
         }
 
         if (!Kernel32Native.TerminateProcess(handle, uExitCode: 1))
@@ -181,6 +165,26 @@ public sealed class WindowsProcessActionService : IProcessActionService
         }, cancellationToken);
     }
 
+    /// <summary>界面上的身份信息可能已过期，终止前以系统当前状态为准重新确认；可以终止时返回 null。</summary>
+    private string? FindReasonToRefuse(SafeKernelHandle handle, ProcessIdentity identity)
+    {
+        if (DescribeIdentityMismatch(handle, identity) is { } mismatch)
+        {
+            return mismatch;
+        }
+
+        if (Kernel32Native.IsProcessCritical(handle, out bool critical) && critical)
+        {
+            return CriticalProcessMessage(identity);
+        }
+
+        _serviceCatalog.Refresh();
+        var hostedServices = _serviceCatalog.GetHostedServices(identity.ProcessId);
+        return hostedServices.Count > 1
+            ? SharedHostMessage(identity.DisplayName, identity.ProcessId, string.Join(", ", hostedServices.Select(static service => service.ServiceName)))
+            : null;
+    }
+
     /// <summary>核对句柄指向的进程是否仍是界面上选中的那个进程；一致时返回 null。</summary>
     private static string? DescribeIdentityMismatch(SafeKernelHandle handle, ProcessIdentity identity)
     {
@@ -191,11 +195,9 @@ public sealed class WindowsProcessActionService : IProcessActionService
             return $"原进程 {identity.ProcessName} 已退出且 PID {identity.ProcessId} 已被新进程复用，已自动阻止误杀。";
         }
 
-        var buffer = new char[1024];
-        uint size = (uint)buffer.Length;
-        if (Kernel32Native.QueryFullProcessImageNameW(handle, 0, buffer, ref size) && size > 0)
+        if (ProcessQuery.GetImagePath(handle) is { } livePath)
         {
-            string liveName = Path.GetFileName(new string(buffer, 0, (int)size));
+            string liveName = Path.GetFileName(livePath);
             bool nameKnown = !identity.ProcessName.StartsWith("PID ", StringComparison.OrdinalIgnoreCase);
             if (nameKnown && !string.Equals(
                     Path.GetFileNameWithoutExtension(liveName),

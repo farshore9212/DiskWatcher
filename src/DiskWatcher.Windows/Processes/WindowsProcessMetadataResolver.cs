@@ -1,8 +1,6 @@
-using System.Buffers;
 using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
-using System.Threading.Channels;
 using DiskWatcher.Core.Collections;
 using DiskWatcher.Core.Diagnostics;
 using DiskWatcher.Core.Interfaces;
@@ -15,14 +13,15 @@ namespace DiskWatcher.Windows.Processes;
 /// 解析应用进程、Windows 服务与系统内核进程元数据（可执行路径、命令行、进程创建时间、文件描述及安全保护标记）：
 /// - 记录 GetProcessTimes 创建时间以防止 PID 复用导致的数据串行与误杀；
 /// - 短命进程在解析前就已退出时，用 ETW 进程启动事件携带的信息还原其身份；
-/// - 可执行文件的描述在后台读取，绝不让磁盘 I/O 阻塞事件消费线程；
-/// - 为无效线程 ID 建立短 TTL 负缓存，避免频繁失败的 OpenThread 调用；
-/// - 使用 SafeKernelHandle + ArrayPool 安全高效读取命令行（NtQueryInformationProcess = 60，无需 PROCESS_VM_READ）。
+/// - 为无效线程 ID 建立短 TTL 负缓存，避免频繁失败的 OpenThread 调用。
 /// </summary>
 public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
 {
     private const int MaxCacheEntries = 4096;
     private static readonly TimeSpan ThreadPidCacheTtl = TimeSpan.FromSeconds(2);
+
+    /// <summary>没能取得路径的进程多半是刚启动或暂时拒绝访问，隔一段时间再查一次。</summary>
+    private static readonly TimeSpan IncompleteMetadataTtl = TimeSpan.FromSeconds(30);
 
     /// <summary>无法打开进程查询 IsProcessCritical 时的兜底名单，同时覆盖未标记为 critical 但终止后会注销会话或黑屏的进程。</summary>
     private static readonly HashSet<string> CriticalSystemProcessNames = new(StringComparer.OrdinalIgnoreCase)
@@ -32,42 +31,22 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
         "MemCompression",
         "Memory Compression",
         "smss",
-        "smss.exe",
         "csrss",
-        "csrss.exe",
         "wininit",
-        "wininit.exe",
         "services",
-        "services.exe",
         "lsass",
-        "lsass.exe",
         "winlogon",
-        "winlogon.exe",
         "fontdrvhost",
-        "fontdrvhost.exe",
         "dwm",
-        "dwm.exe",
-        "ntoskrnl.exe"
+        "ntoskrnl"
     };
-
-    /// <summary>同一可执行文件的描述由所有相关进程共享，后台读取完成后自动对它们全部生效。</summary>
-    private sealed class FileDescriptionSlot
-    {
-        private volatile string? _value;
-
-        public string? Value
-        {
-            get => _value;
-            set => _value = value;
-        }
-    }
 
     private sealed record BaseProcessMetadata(
         string ProcessName,
         long ProcessStartTimeTicks,
         string? ExecutablePath,
         string? CommandLine,
-        FileDescriptionSlot? Description,
+        FileDescriptionCache.Slot? Description,
         bool IsWindowsCoreProcess,
         bool IsCriticalSystemProcess,
         long CachedAtTicks);
@@ -80,10 +59,13 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
     private readonly object _startRecordsLock = new();
     private readonly GenerationalCache<int, ProcessStartRecord> _startRecords = new(MaxCacheEntries);
     private readonly ConcurrentDictionary<int, CachedThreadPid> _threadPidCache = new();
-    private readonly ConcurrentDictionary<string, FileDescriptionSlot> _fileDescriptions = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Channel<string> _descriptionRequests = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly FileDescriptionCache _fileDescriptions;
 
-    public event Action<string, string>? FileDescriptionResolved;
+    public event Action<string, string>? FileDescriptionResolved
+    {
+        add => _fileDescriptions.Resolved += value;
+        remove => _fileDescriptions.Resolved -= value;
+    }
 
     public WindowsProcessMetadataResolver(
         WindowsServiceCatalog? serviceCatalog = null,
@@ -100,7 +82,7 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
         }
 
         _serviceCatalog = serviceCatalog ?? new WindowsServiceCatalog(diagnostics);
-        _ = Task.Run(LoadFileDescriptionsAsync);
+        _fileDescriptions = new FileDescriptionCache(diagnostics);
     }
 
     public void NotifyProcessStarted(ProcessStartRecord process)
@@ -166,167 +148,87 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
             };
         }
 
-        var baseMeta = GetOrLoadBaseMetadata(effectivePid);
+        var metadata = GetOrLoadBaseMetadata(effectivePid);
         var service = _serviceCatalog.ResolveService(effectivePid, threadId);
-
-        if (service is not null)
-        {
-            return new ProcessIdentity
-            {
-                ProcessId = effectivePid,
-                ProcessName = baseMeta.ProcessName,
-                ProcessStartTimeTicks = baseMeta.ProcessStartTimeTicks,
-                Category = ProcessCategory.WindowsService,
-                ServiceName = service.ExactServiceName,
-                ServiceDisplayName = service.DisplayName,
-                ExecutablePath = baseMeta.ExecutablePath,
-                CommandLine = baseMeta.CommandLine,
-                FileDescription = baseMeta.Description?.Value,
-                IsCriticalSystemProcess = baseMeta.IsCriticalSystemProcess,
-                SharedHostServices = service.SharedHostServices
-            };
-        }
-
-        var category = baseMeta.IsWindowsCoreProcess
-            ? ProcessCategory.SystemKernel
-            : ProcessCategory.Application;
-
         return new ProcessIdentity
         {
             ProcessId = effectivePid,
-            ProcessName = baseMeta.ProcessName,
-            ProcessStartTimeTicks = baseMeta.ProcessStartTimeTicks,
-            Category = category,
-            ExecutablePath = baseMeta.ExecutablePath,
-            CommandLine = baseMeta.CommandLine,
-            FileDescription = baseMeta.Description?.Value,
-            IsCriticalSystemProcess = baseMeta.IsCriticalSystemProcess
+            ProcessName = metadata.ProcessName,
+            ProcessStartTimeTicks = metadata.ProcessStartTimeTicks,
+            Category = service is not null ? ProcessCategory.WindowsService
+                : metadata.IsWindowsCoreProcess ? ProcessCategory.SystemKernel
+                : ProcessCategory.Application,
+            ServiceName = service?.ExactServiceName,
+            ServiceDisplayName = service?.DisplayName,
+            ExecutablePath = metadata.ExecutablePath,
+            CommandLine = metadata.CommandLine,
+            FileDescription = metadata.Description?.Value,
+            IsCriticalSystemProcess = metadata.IsCriticalSystemProcess,
+            SharedHostServices = service?.SharedHostServices
         };
     }
 
     private BaseProcessMetadata GetOrLoadBaseMetadata(int processId)
     {
-        if (_processCache.TryGetValue(processId, out var cached))
+        if (_processCache.TryGetValue(processId, out var cached) &&
+            (!string.IsNullOrEmpty(cached.ExecutablePath) || Stopwatch.GetElapsedTime(cached.CachedAtTicks) < IncompleteMetadataTtl))
         {
-            if (!string.IsNullOrEmpty(cached.ExecutablePath) ||
-                Stopwatch.GetElapsedTime(cached.CachedAtTicks) < TimeSpan.FromSeconds(30))
-            {
-                return cached;
-            }
+            return cached;
         }
-
-        string? exePath = null;
-        string? commandLine = null;
-        string? processName = null;
-        long startTimeTicks = 0;
-        bool isCritical = false;
-
-        using (var handle = Kernel32Native.OpenProcess(Kernel32Native.PROCESS_QUERY_LIMITED_INFORMATION, false, processId))
-        {
-            if (!handle.IsInvalid)
-            {
-                if (Kernel32Native.GetProcessTimes(handle, out long creationFileTime, out _, out _, out _))
-                {
-                    startTimeTicks = creationFileTime;
-                }
-
-                exePath = QueryProcessImagePath(handle);
-                commandLine = QueryProcessCommandLine(handle);
-                isCritical = Kernel32Native.IsProcessCritical(handle, out bool critical) && critical;
-            }
-        }
-
-        // 进程已退出或拒绝访问时，用 ETW 启动事件补齐缺失的信息
-        if (startTimeTicks == 0 || exePath is null || commandLine is null)
-        {
-            ProcessStartRecord? record;
-            lock (_startRecordsLock)
-            {
-                _startRecords.TryGetValue(processId, out record);
-            }
-
-            if (record is not null)
-            {
-                startTimeTicks = startTimeTicks != 0 ? startTimeTicks : record.StartedAtUtc.ToFileTime();
-                exePath ??= record.ImagePath;
-                commandLine ??= record.CommandLine;
-                processName = record.ImageName;
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(exePath))
-        {
-            processName = Path.GetFileName(exePath);
-        }
-
-        if (string.IsNullOrWhiteSpace(processName))
-        {
-            try
-            {
-                using var proc = Process.GetProcessById(processId);
-                processName = proc.ProcessName;
-            }
-            catch
-            {
-                processName = $"PID {processId}";
-            }
-        }
-
-        bool isWindowsCore = CriticalSystemProcessNames.Contains(processName);
-
-        var metadata = new BaseProcessMetadata(
-            ProcessName: processName,
-            ProcessStartTimeTicks: startTimeTicks,
-            ExecutablePath: exePath,
-            CommandLine: commandLine,
-            Description: string.IsNullOrWhiteSpace(exePath) ? null : GetOrRequestFileDescription(exePath),
-            IsWindowsCoreProcess: isWindowsCore,
-            IsCriticalSystemProcess: isCritical || isWindowsCore,
-            CachedAtTicks: Stopwatch.GetTimestamp());
 
         if (_processCache.Count >= MaxCacheEntries)
         {
             _processCache.Clear();
         }
-        _processCache[processId] = metadata;
-        return metadata;
+
+        return _processCache[processId] = LoadBaseMetadata(processId);
     }
 
-    private FileDescriptionSlot GetOrRequestFileDescription(string exePath)
+    private BaseProcessMetadata LoadBaseMetadata(int processId)
     {
-        if (_fileDescriptions.TryGetValue(exePath, out var slot))
+        var process = LiveProcess.Query(processId);
+        string? recordedName = null;
+        if (!process.IsComplete && FindStartRecord(processId) is { } record)
         {
-            return slot;
+            process = process.FillMissing(record);
+            recordedName = record.ImageName;
         }
 
-        if (_fileDescriptions.Count >= MaxCacheEntries)
-        {
-            _fileDescriptions.Clear();
-        }
+        string? path = process.ExecutablePath;
+        string name = string.IsNullOrWhiteSpace(path) ? recordedName ?? QueryProcessName(processId) : Path.GetFileName(path);
+        bool isWindowsCore = CriticalSystemProcessNames.Contains(Path.GetFileNameWithoutExtension(name));
 
-        slot = _fileDescriptions.GetOrAdd(exePath, static _ => new FileDescriptionSlot());
-        _descriptionRequests.Writer.TryWrite(exePath);
-        return slot;
+        return new BaseProcessMetadata(
+            ProcessName: name,
+            ProcessStartTimeTicks: process.StartTimeTicks,
+            ExecutablePath: path,
+            CommandLine: process.CommandLine,
+            Description: string.IsNullOrWhiteSpace(path) ? null : _fileDescriptions.GetOrRequest(path),
+            IsWindowsCoreProcess: isWindowsCore,
+            IsCriticalSystemProcess: process.IsCritical || isWindowsCore,
+            CachedAtTicks: Stopwatch.GetTimestamp());
     }
 
-    private async Task LoadFileDescriptionsAsync()
+    /// <summary>进程已退出或拒绝访问时，ETW 启动事件是得知其身份的唯一途径。</summary>
+    private ProcessStartRecord? FindStartRecord(int processId)
     {
-        await foreach (string exePath in _descriptionRequests.Reader.ReadAllAsync().ConfigureAwait(false))
+        lock (_startRecordsLock)
         {
-            try
-            {
-                string? description = File.Exists(exePath) ? FileVersionInfo.GetVersionInfo(exePath).FileDescription?.Trim() : null;
-                if (!string.IsNullOrEmpty(description) && _fileDescriptions.TryGetValue(exePath, out var slot))
-                {
-                    slot.Value = description;
-                    FileDescriptionResolved?.Invoke(exePath, description);
-                }
-            }
-            catch (Exception ex)
-            {
-                // 单个文件无法读取（无权限、已删除等）不影响其余文件
-                _diagnostics?.Log(DiagnosticSeverity.Warning, "Metadata", $"读取文件描述失败 ({exePath})：{ex.Message}");
-            }
+            return _startRecords.TryGetValue(processId, out var record) ? record : null;
+        }
+    }
+
+    private static string QueryProcessName(int processId)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            return process.ProcessName;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
+        {
+            // 进程已经退出，或不允许查询
+            return $"PID {processId}";
         }
     }
 
@@ -358,78 +260,5 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
         }
         _threadPidCache[threadId] = new CachedThreadPid(pid, now);
         return pid;
-    }
-
-    private static string? QueryProcessImagePath(SafeKernelHandle processHandle)
-    {
-        var buffer = new char[1024];
-        uint size = (uint)buffer.Length;
-        return Kernel32Native.QueryFullProcessImageNameW(processHandle, 0, buffer, ref size) && size > 0
-            ? new string(buffer, 0, (int)size)
-            : null;
-    }
-
-    private static unsafe string? QueryProcessCommandLine(SafeKernelHandle processHandle)
-    {
-        int bufferSize = 2048;
-        byte[] rented = ArrayPool<byte>.Shared.Rent(bufferSize);
-        try
-        {
-            fixed (byte* ptr = rented)
-            {
-                int status = NtdllNative.NtQueryInformationProcess(
-                    processHandle,
-                    NtdllNative.ProcessCommandLineInformation,
-                    (IntPtr)ptr,
-                    bufferSize,
-                    out int requiredLength);
-
-                if (status == 0)
-                {
-                    return ExtractUnicodeString((IntPtr)ptr);
-                }
-
-                if (requiredLength <= bufferSize || requiredLength > 65536)
-                {
-                    return null;
-                }
-
-                bufferSize = requiredLength + 64;
-            }
-
-            ArrayPool<byte>.Shared.Return(rented);
-            rented = ArrayPool<byte>.Shared.Rent(bufferSize);
-
-            fixed (byte* ptr = rented)
-            {
-                int status = NtdllNative.NtQueryInformationProcess(
-                    processHandle,
-                    NtdllNative.ProcessCommandLineInformation,
-                    (IntPtr)ptr,
-                    bufferSize,
-                    out _);
-
-                return status == 0 ? ExtractUnicodeString((IntPtr)ptr) : null;
-            }
-        }
-        catch
-        {
-            return null;
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
-    }
-
-    private static string? ExtractUnicodeString(IntPtr buffer)
-    {
-        var unicode = Marshal.PtrToStructure<NtdllNative.UNICODE_STRING>(buffer);
-        if (unicode.Length == 0 || unicode.Buffer == IntPtr.Zero)
-        {
-            return null;
-        }
-
-        return Marshal.PtrToStringUni(unicode.Buffer, unicode.Length / 2)?.Trim();
     }
 }

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Threading.Channels;
 using DiskWatcher.Core.Aggregation;
 using DiskWatcher.Core.Diagnostics;
 using DiskWatcher.Core.Filtering;
@@ -10,7 +9,7 @@ namespace DiskWatcher.Core.Engine;
 
 /// <summary>
 /// 纯 .NET 核心监控调度引擎（无 WPF 依赖，可全量单元测试）：
-/// - 使用有界 Channel 将 ETW 高频泵线程与跨进程元数据解析、聚合彻底解耦；
+/// - 经由 <see cref="IoEventPipeline"/> 将 ETW 高频泵线程与跨进程元数据解析、聚合彻底解耦；
 /// - 统一管理拓扑映射、目标切换（仅在目标语义变化时清零统计）、忽略自身 I/O、System 缓存刷写归因与异常停止通知；
 /// - 每次清零都会开启新的统计代次，清零前已入队的旧事件不会混入新统计。
 /// </summary>
@@ -21,8 +20,6 @@ public sealed class DiskMonitorEngine : IDisposable
 {
     private static readonly TimeSpan FailureLogInterval = TimeSpan.FromSeconds(10);
 
-    private readonly record struct QueuedEvent(int Generation, DiskIoEvent Event);
-
     private readonly IDiskIoMonitor _ioMonitor;
     private readonly IProcessMetadataResolver _metadataResolver;
     private readonly IoMetricsAggregator _aggregator;
@@ -31,9 +28,7 @@ public sealed class DiskMonitorEngine : IDisposable
     private readonly TimeProvider _timeProvider;
     private readonly int _selfProcessId;
 
-    private readonly Channel<QueuedEvent> _eventChannel;
-    private readonly CancellationTokenSource _cts = new();
-    private readonly Task _consumerTask;
+    private readonly IoEventPipeline _pipeline;
 
     /// <summary>串行化启动、停止与切换模式，保证任意时刻只有一个会话操作在进行。</summary>
     private readonly object _lifecycleLock = new();
@@ -49,20 +44,17 @@ public sealed class DiskMonitorEngine : IDisposable
     private volatile int _generation;
     private bool _disposed;
 
-    private long _queueDroppedEvents;
     private long _etwLostBaseline;
-    private long _enqueuedEvents;
-    private long _completedEvents;
 
     // 仅消费线程访问
     private long _failedEvents;
     private long _lastFailureLogTimestamp;
 
-    public bool IsRunning => _ioMonitor.IsRunning && !_isPaused && !_consumerTask.IsCompleted;
+    public bool IsRunning => _ioMonitor.IsRunning && !_isPaused && _pipeline.IsConsuming;
     public IoEventSource ActiveSource => _desiredSource;
     public MonitorTarget ActiveTarget => _activeTarget;
     public ActivityLogBuffer LogBuffer => _logBuffer;
-    public long QueueDroppedEvents => Interlocked.Read(ref _queueDroppedEvents);
+    public long QueueDroppedEvents => _pipeline.DroppedEvents;
 
     public bool IgnoreSelfIo
     {
@@ -91,19 +83,7 @@ public sealed class DiskMonitorEngine : IDisposable
         _timeProvider = timeProvider ?? TimeProvider.System;
         _selfProcessId = selfProcessId ?? Environment.ProcessId;
 
-        _eventChannel = Channel.CreateBounded<QueuedEvent>(
-            new BoundedChannelOptions(channelCapacity)
-            {
-                SingleReader = true,
-                SingleWriter = false,
-                FullMode = BoundedChannelFullMode.DropOldest
-            },
-            itemDropped: _ =>
-            {
-                Interlocked.Increment(ref _queueDroppedEvents);
-                Interlocked.Increment(ref _completedEvents);
-            });
-
+        _pipeline = new IoEventPipeline(channelCapacity, ProcessQueuedEvent, ReportProcessingFailure);
         _ioMonitor.IoEventReceived += OnRawIoEventReceived;
         _ioMonitor.ProcessStarted += _metadataResolver.NotifyProcessStarted;
         _ioMonitor.ProcessStopped += _metadataResolver.NotifyProcessStopped;
@@ -111,8 +91,6 @@ public sealed class DiskMonitorEngine : IDisposable
         _ioMonitor.MonitorError += OnMonitorError;
         _ioMonitor.MonitorStoppedUnexpectedly += OnMonitorStoppedUnexpectedly;
         _metadataResolver.FileDescriptionResolved += _aggregator.ApplyFileDescription;
-
-        _consumerTask = Task.Run(() => ConsumeLoopAsync(_cts.Token));
     }
 
     public void UpdateTopology(IReadOnlyList<DiskInfo> disks)
@@ -217,7 +195,7 @@ public sealed class DiskMonitorEngine : IDisposable
             _aggregator.Reset();
             _aggregator.BeginMeasurement(_timeProvider.GetUtcNow());
             _logBuffer.Clear();
-            Interlocked.Exchange(ref _queueDroppedEvents, 0);
+            _pipeline.ResetDroppedEvents();
             Interlocked.Exchange(ref _etwLostBaseline, lostSoFar);
         }
     }
@@ -232,79 +210,32 @@ public sealed class DiskMonitorEngine : IDisposable
         return _aggregator.TakeSnapshot(
             nowUtc,
             etwEventsLost: Math.Max(0, _ioMonitor.EventsLost - Interlocked.Read(ref _etwLostBaseline)),
-            queueDroppedEvents: Interlocked.Read(ref _queueDroppedEvents));
+            queueDroppedEvents: _pipeline.DroppedEvents);
     }
 
     /// <summary>
     /// 等待调用前已入队的事件全部处理完成（包含正在处理的那一条），主要用于单元测试的确定性断言。
     /// </summary>
     /// <returns>超时前全部处理完成则为 true。</returns>
-    public async Task<bool> DrainAsync(TimeSpan timeout)
-    {
-        long target = Interlocked.Read(ref _enqueuedEvents);
-        long startedAt = Stopwatch.GetTimestamp();
-        while (Interlocked.Read(ref _completedEvents) < target)
-        {
-            if (Stopwatch.GetElapsedTime(startedAt) >= timeout)
-            {
-                return false;
-            }
+    public Task<bool> DrainAsync(TimeSpan timeout) => _pipeline.DrainAsync(timeout);
 
-            await Task.Delay(5).ConfigureAwait(false);
-        }
-
-        return true;
-    }
-
+    /// <summary>在 ETW 泵线程上调用，只负责入队。</summary>
     private void OnRawIoEventReceived(DiskIoEvent ioEvent)
     {
-        if (_isPaused)
+        if (!_isPaused)
         {
-            return;
-        }
-
-        // 热路径仅执行入队，绝不阻塞 ETW 消费泵；队列满时丢弃最旧事件，因此写入只会在引擎释放后失败
-        Interlocked.Increment(ref _enqueuedEvents);
-        if (!_eventChannel.Writer.TryWrite(new QueuedEvent(_generation, ioEvent)))
-        {
-            Interlocked.Increment(ref _completedEvents);
+            _pipeline.Enqueue(ioEvent, _generation);
         }
     }
 
-    private async Task ConsumeLoopAsync(CancellationToken cancellationToken)
+    private void ProcessQueuedEvent(in DiskIoEvent ioEvent, int generation)
     {
-        try
+        lock (_processingGate)
         {
-            while (await _eventChannel.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+            if (!_isPaused && generation == _generation)
             {
-                while (_eventChannel.Reader.TryRead(out var queued))
-                {
-                    try
-                    {
-                        lock (_processingGate)
-                        {
-                            if (!_isPaused && queued.Generation == _generation)
-                            {
-                                var ioEvent = queued.Event;
-                                ProcessEvent(in ioEvent);
-                            }
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        // 单条事件失败只跳过该事件，绝不能让整条管线停摆
-                        ReportProcessingFailure(ex);
-                    }
-                    finally
-                    {
-                        Interlocked.Increment(ref _completedEvents);
-                    }
-                }
+                ProcessEvent(in ioEvent);
             }
-        }
-        catch (OperationCanceledException)
-        {
-            // 正常退出
         }
     }
 
@@ -401,18 +332,7 @@ public sealed class DiskMonitorEngine : IDisposable
             _ioMonitor.MonitorStoppedUnexpectedly -= OnMonitorStoppedUnexpectedly;
             _metadataResolver.FileDescriptionResolved -= _aggregator.ApplyFileDescription;
             _ioMonitor.Dispose();
-
-            _eventChannel.Writer.TryComplete();
-            _cts.Cancel();
-            try
-            {
-                _consumerTask.Wait(TimeSpan.FromSeconds(1));
-            }
-            catch
-            {
-                // 忽略取消等待异常
-            }
-            _cts.Dispose();
+            _pipeline.Dispose();
         }
     }
 }

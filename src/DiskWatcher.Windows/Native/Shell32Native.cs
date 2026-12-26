@@ -10,33 +10,18 @@ internal static class Shell32Native
 {
     public static bool TryOpenFolderAndSelectFile(string fullPath)
     {
-        if (string.IsNullOrWhiteSpace(fullPath))
+        if (SHParseDisplayName(fullPath, IntPtr.Zero, out var item, 0, out _) != 0 || item == IntPtr.Zero)
         {
             return false;
         }
 
-        IntPtr pidl = IntPtr.Zero;
         try
         {
-            int hr = SHParseDisplayName(fullPath, IntPtr.Zero, out pidl, 0, out _);
-            if (hr != 0 || pidl == IntPtr.Zero)
-            {
-                return false;
-            }
-
-            hr = SHOpenFolderAndSelectItems(pidl, 0, IntPtr.Zero, 0);
-            return hr == 0;
-        }
-        catch
-        {
-            return false;
+            return SHOpenFolderAndSelectItems(item, 0, IntPtr.Zero, 0) == 0;
         }
         finally
         {
-            if (pidl != IntPtr.Zero)
-            {
-                ILFree(pidl);
-            }
+            ILFree(item);
         }
     }
 

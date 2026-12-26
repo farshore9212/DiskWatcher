@@ -7,6 +7,17 @@ public enum ProcessCategory
     SystemKernel = 2
 }
 
+public static class ProcessCategoryExtensions
+{
+    /// <summary>界面与导出文件中使用的分类名称。</summary>
+    public static string ToLabel(this ProcessCategory category) => category switch
+    {
+        ProcessCategory.WindowsService => "服务",
+        ProcessCategory.SystemKernel => "系统",
+        _ => "应用"
+    };
+}
+
 /// <summary>
 /// 聚合主键：(PID, ProcessStartTimeTicks, ServiceName)。
 /// 既允许共享 svchost.exe 中的多个 Windows 服务独立成行，也能在 PID 被系统复用时自动隔离新旧进程。
@@ -107,12 +118,7 @@ public sealed record ProcessIdentity
         }
     }
 
-    public string CategoryLabel => Category switch
-    {
-        ProcessCategory.WindowsService => "服务",
-        ProcessCategory.SystemKernel => "系统",
-        _ => "应用"
-    };
+    public string CategoryLabel => Category.ToLabel();
 }
 
 /// <summary>

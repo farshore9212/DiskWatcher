@@ -38,7 +38,7 @@
 
 ### 方式二：在 Windows 本地一键构建打包
 
-需要安装 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)：
+需要安装 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) 10.0.405 或同系列（10.0.4xx）的更高版本，具体要求见 `global.json`：
 
 ```powershell
 # 运行测试并发布自包含版到 dist/win-x64
@@ -56,7 +56,8 @@
 ```text
 DiskWatcher/
 ├── DiskWatcher.slnx                    # .NET 10 解决方案
-├── Directory.Build.props               # 共享编译属性与版本号
+├── Directory.Build.props               # 共享编译属性、静态分析规则与版本号
+├── Directory.Packages.props            # 所有依赖包的版本（各项目的 packages.lock.json 锁定间接依赖）
 ├── scripts/publish-win-x64.ps1         # 测试与发布脚本（本地与 CI 共用）
 ├── scripts/smoke-test.ps1              # 发布产物启动冒烟测试
 ├── .github/workflows/build-windows.yml # GitHub Actions windows-latest 自动打包流水线
@@ -76,3 +77,5 @@ DiskWatcher/
 ```bash
 dotnet test DiskWatcher.slnx -c Release
 ```
+
+编译警告与静态分析（含圈复杂度上限）均按错误处理；CI 还会检查代码格式，提交前可运行 `dotnet format`。修改依赖版本后，请一并提交重新生成的 `packages.lock.json`。

@@ -40,7 +40,7 @@ public static class ProcessIcon
         }
 
         // 程序可能位于响应缓慢的网络盘，必须在后台读取
-        var source = await Cache.GetOrAdd(path, static p => Task.Run(() => Load(p)));
+        var source = await Cache.GetOrAdd(path, static p => Task.Run(ImageSource? () => Load(p)));
 
         // 行容器会被回收复用，等待期间可能已改为显示另一个进程
         if (GetPath(image) == path)
@@ -49,7 +49,7 @@ public static class ProcessIcon
         }
     }
 
-    private static ImageSource? Load(string path)
+    private static BitmapSource? Load(string path)
     {
         var handles = new IntPtr[1];
         if (PrivateExtractIcons(path, 0, IconPixels, IconPixels, handles, null, 1, 0) != 1 || handles[0] == IntPtr.Zero)

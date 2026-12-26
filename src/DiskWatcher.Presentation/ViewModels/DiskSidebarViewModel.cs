@@ -30,6 +30,7 @@ public sealed partial class DiskSidebarViewModel : ObservableObject
         }
     }
 
+    /// <summary>用最新的拓扑重建列表并恢复原来的选中项；原目标已拔出时改选“全部硬盘”。</summary>
     public MonitorTarget ApplyDisks(IReadOnlyList<DiskInfo> disks)
     {
         var previousTarget = SelectedItem?.Target;
@@ -38,100 +39,73 @@ public sealed partial class DiskSidebarViewModel : ObservableObject
         try
         {
             Targets.Clear();
-
-            Targets.Add(new TargetNavItemViewModel
-            {
-                Target = MonitorTarget.All(),
-                Title = "全部硬盘",
-                Subtitle = $"共 {disks.Count} 块",
-                IsVolumeChild = false
-            });
-
+            Targets.Add(new TargetNavItemViewModel { Target = MonitorTarget.All(), Title = "全部硬盘", Subtitle = $"共 {disks.Count} 块" });
             foreach (var disk in disks)
             {
-                var diskTarget = MonitorTarget.ForPhysicalDisk(disk);
-                string diskSubtitle = $"{disk.BusType} · {ByteRateFormatter.FormatBytes(disk.SizeBytes)}";
-                Targets.Add(new TargetNavItemViewModel
+                Targets.Add(CreateDiskItem(disk));
+                foreach (var volume in disk.Volumes)
                 {
-                    Target = diskTarget,
-                    Title = string.IsNullOrWhiteSpace(disk.Model) ? disk.DisplayTitle : disk.Model,
-                    Description = $"{disk.DisplayTitle} · {disk.DriveSummary}",
-                    Subtitle = diskSubtitle,
-                    IsRemovable = disk.BusType.Contains("USB", StringComparison.OrdinalIgnoreCase),
-                    IsVolumeChild = false
-                });
-
-                foreach (var vol in disk.Volumes)
-                {
-                    var volTarget = MonitorTarget.ForVolume(vol);
-                    string fs = string.IsNullOrWhiteSpace(vol.FileSystem) ? "未知文件系统" : vol.FileSystem;
-                    string volSub = vol switch
-                    {
-                        { TotalSizeBytes: <= 0 } => fs,
-                        { MountPaths.Count: > 0 } => $"可用 {ByteRateFormatter.FormatBytes(vol.FreeSpaceBytes)}",
-                        _ => $"共 {ByteRateFormatter.FormatBytes(vol.TotalSizeBytes)}"
-                    };
-
-                    Targets.Add(new TargetNavItemViewModel
-                    {
-                        Target = volTarget,
-                        Title = vol.DisplayTitle,
-                        Subtitle = volSub,
-                        Description = $"{fs} · 共 {ByteRateFormatter.FormatBytes(vol.TotalSizeBytes)} · {vol.NtDevicePath}",
-                        IsVolumeChild = true
-                    });
+                    Targets.Add(CreateVolumeItem(volume));
                 }
             }
 
-            TargetNavItemViewModel? restore = previousTarget is not null
-                ? Targets.FirstOrDefault(n => n.Target.IsSameTargetAs(previousTarget))
-                : null;
-
-            SelectedItem = restore ?? Targets.FirstOrDefault();
+            SelectedItem = Targets.FirstOrDefault(item => previousTarget is not null && item.Target.IsSameTargetAs(previousTarget)) ?? Targets[0];
         }
         finally
         {
             _suppressSelectionCallback = false;
         }
 
-        var current = SelectedItem?.Target ?? MonitorTarget.All();
-        TargetSelected?.Invoke(current);
-        return current;
+        // 目标没变也要通知：卷的区段可能已经不同
+        TargetSelected?.Invoke(SelectedItem.Target);
+        return SelectedItem.Target;
+    }
+
+    private static TargetNavItemViewModel CreateDiskItem(DiskInfo disk) => new()
+    {
+        Target = MonitorTarget.ForPhysicalDisk(disk),
+        Title = string.IsNullOrWhiteSpace(disk.Model) ? disk.DisplayTitle : disk.Model,
+        Description = $"{disk.DisplayTitle} · {disk.DriveSummary}",
+        Subtitle = $"{disk.BusType} · {ByteRateFormatter.FormatBytes(disk.SizeBytes)}",
+        IsRemovable = disk.BusType.Contains("USB", StringComparison.OrdinalIgnoreCase)
+    };
+
+    private static TargetNavItemViewModel CreateVolumeItem(VolumeInfo volume)
+    {
+        string fileSystem = string.IsNullOrWhiteSpace(volume.FileSystem) ? "未知文件系统" : volume.FileSystem;
+        string totalSize = ByteRateFormatter.FormatBytes(volume.TotalSizeBytes);
+        return new TargetNavItemViewModel
+        {
+            Target = MonitorTarget.ForVolume(volume),
+            Title = volume.DisplayTitle,
+            Subtitle = volume switch
+            {
+                { TotalSizeBytes: <= 0 } => fileSystem,
+                { MountPaths.Count: > 0 } => $"可用 {ByteRateFormatter.FormatBytes(volume.FreeSpaceBytes)}",
+                _ => $"共 {totalSize}"
+            },
+            Description = $"{fileSystem} · 共 {totalSize} · {volume.NtDevicePath}",
+            IsVolumeChild = true
+        };
     }
 
     public void UpdateBadges(MetricsSnapshot snapshot)
     {
-        double allRead = 0;
-        double allWrite = 0;
-        foreach (var badge in snapshot.DiskBadges.Values)
-        {
-            allRead += badge.ReadBytesPerSec;
-            allWrite += badge.WriteBytesPerSec;
-        }
+        var all = new DiskActivityBadge(
+            snapshot.DiskBadges.Values.Sum(static badge => badge.ReadBytesPerSec),
+            snapshot.DiskBadges.Values.Sum(static badge => badge.WriteBytesPerSec));
 
-        foreach (var nav in Targets)
+        foreach (var item in Targets)
         {
-            switch (nav.Target.Kind)
+            // 没有记录说明从监控开始到现在一直空闲，取默认值 0
+            var badge = item.Target switch
             {
-                case MonitorTargetKind.AllDisks:
-                    nav.UpdateTraffic(allRead, allWrite);
-                    break;
-                case MonitorTargetKind.PhysicalDisk when nav.Target.DiskNumber.HasValue:
-                    if (snapshot.DiskBadges.TryGetValue(nav.Target.DiskNumber.Value, out var dBadge))
-                        nav.UpdateTraffic(dBadge.ReadBytesPerSec, dBadge.WriteBytesPerSec);
-                    else
-                        nav.UpdateTraffic(0, 0);
-                    break;
-                case MonitorTargetKind.Volume when nav.Target.VolumeKey is { } volumeKey:
-                    if (snapshot.VolumeBadges.TryGetValue(volumeKey, out var vBadge))
-                        nav.UpdateTraffic(vBadge.ReadBytesPerSec, vBadge.WriteBytesPerSec);
-                    else
-                        nav.UpdateTraffic(0, 0);
-                    break;
-                default:
-                    nav.UpdateTraffic(0, 0);
-                    break;
-            }
+                { Kind: MonitorTargetKind.AllDisks } => all,
+                { Kind: MonitorTargetKind.PhysicalDisk, DiskNumber: { } disk } => snapshot.DiskBadges.GetValueOrDefault(disk),
+                { Kind: MonitorTargetKind.Volume, VolumeKey: { } volume } => snapshot.VolumeBadges.GetValueOrDefault(volume),
+                _ => default
+            };
+            item.UpdateTraffic(badge.ReadBytesPerSec, badge.WriteBytesPerSec);
         }
     }
 }

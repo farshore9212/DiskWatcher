@@ -39,10 +39,10 @@ public partial class DiagnosticsDialog : Window
     private void OnCopyAllClick(object sender, RoutedEventArgs e)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"ETW EventsLost={_etwLost}, QueueDropped={_queueDropped}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"ETW EventsLost={_etwLost}, QueueDropped={_queueDropped}");
         foreach (var entry in _buffer.GetLatest(500))
         {
-            sb.AppendLine($"[{entry.TimestampUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss.fff}] [{entry.Severity}] [{entry.Component}] {entry.Message}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"[{entry.TimestampUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss.fff}] [{entry.Severity}] [{entry.Component}] {entry.Message}");
         }
 
         ClipboardHelper.CopyWithFeedback(CopyButton, sb.ToString());

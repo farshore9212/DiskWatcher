@@ -12,7 +12,7 @@ using DiskWatcher.Windows.Processes;
 
 namespace DiskWatcher.App;
 
-public partial class App : Application
+public sealed partial class App : Application, IDisposable
 {
     private const string ProductName = "DiskWatcher";
 
@@ -42,7 +42,7 @@ public partial class App : Application
             return;
         }
 
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => CleanupMonitor();
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Dispose();
         DispatcherUnhandledException += OnDispatcherUnhandledException;
 
         _diagnostics.Info("App", $"DiskWatcher 启动（PID={Environment.ProcessId}，.NET {Environment.Version}）。");
@@ -66,8 +66,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        CleanupMonitor();
-        _instanceGuard?.Dispose();
+        Dispose();
         base.OnExit(e);
     }
 
@@ -115,9 +114,10 @@ public partial class App : Application
         }
     }
 
-    private void CleanupMonitor()
+    /// <summary>正常退出与进程被要求结束时都会调用：不停止会话的话，它会在程序退出后继续占用系统资源。</summary>
+    public void Dispose()
     {
-        var vm = Interlocked.Exchange(ref _mainViewModel, null);
-        vm?.Dispose();
+        Interlocked.Exchange(ref _mainViewModel, null)?.Dispose();
+        Interlocked.Exchange(ref _instanceGuard, null)?.Dispose();
     }
 }

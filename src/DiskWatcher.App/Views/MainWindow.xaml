@@ -207,7 +207,7 @@
                                     Margin="8,0,0,0"
                                     FontSize="12"
                                     Foreground="{DynamicResource SystemFillColorCautionBrush}"
-                                    Visibility="{Binding HasDroppedEvents, Converter={StaticResource VisibleWhen}}"
+                                    Visibility="{Binding Overview.HasDroppedEvents, Converter={StaticResource VisibleWhen}}"
                                     Command="{Binding OpenDiagnosticsCommand}"
                                     Content="读写过于密集，部分未能统计"
                                     ToolTip="实际读写量会高于显示的数值，单击查看运行诊断" />
@@ -267,8 +267,8 @@
                                         <Rectangle Style="{StaticResource SeriesKey}" Fill="{DynamicResource ReadBrush}" />
                                         <TextBlock Text="读取" Style="{StaticResource SecondaryText}" />
                                     </StackPanel>
-                                    <TextBlock Text="{Binding TotalReadBytesPerSec, Converter={StaticResource Rate}}" Style="{StaticResource StatValueText}" />
-                                    <TextBlock Text="{Binding SessionCumulativeReadBytes, Converter={StaticResource Size}, StringFormat=累计 {0}}" Style="{StaticResource SecondaryText}" />
+                                    <TextBlock Text="{Binding Overview.TotalReadBytesPerSec, Converter={StaticResource Rate}}" Style="{StaticResource StatValueText}" />
+                                    <TextBlock Text="{Binding Overview.SessionCumulativeReadBytes, Converter={StaticResource Size}, StringFormat=累计 {0}}" Style="{StaticResource SecondaryText}" />
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="1" Style="{StaticResource Stat}">
@@ -276,40 +276,40 @@
                                         <Rectangle Style="{StaticResource SeriesKey}" Fill="{DynamicResource WriteBrush}" />
                                         <TextBlock Text="写入" Style="{StaticResource SecondaryText}" />
                                     </StackPanel>
-                                    <TextBlock Text="{Binding TotalWriteBytesPerSec, Converter={StaticResource Rate}}" Style="{StaticResource StatValueText}" />
-                                    <TextBlock Text="{Binding SessionCumulativeWriteBytes, Converter={StaticResource Size}, StringFormat=累计 {0}}" Style="{StaticResource SecondaryText}" />
+                                    <TextBlock Text="{Binding Overview.TotalWriteBytesPerSec, Converter={StaticResource Rate}}" Style="{StaticResource StatValueText}" />
+                                    <TextBlock Text="{Binding Overview.SessionCumulativeWriteBytes, Converter={StaticResource Size}, StringFormat=累计 {0}}" Style="{StaticResource SecondaryText}" />
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="2" Style="{StaticResource Stat}">
                                     <TextBlock Text="每秒次数" Style="{StaticResource SecondaryText}" ToolTip="IOPS：每秒完成的读写请求数" />
-                                    <TextBlock Text="{Binding TotalIops, Converter={StaticResource Iops}}" Style="{StaticResource StatValueText}" />
-                                    <TextBlock Text="{Binding TotalCapturedEvents, StringFormat=累计 {0:N0}}" Style="{StaticResource SecondaryText}" />
+                                    <TextBlock Text="{Binding Overview.TotalIops, Converter={StaticResource Iops}}" Style="{StaticResource StatValueText}" />
+                                    <TextBlock Text="{Binding Overview.TotalCapturedEvents, StringFormat=累计 {0:N0}}" Style="{StaticResource SecondaryText}" />
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="3" Style="{StaticResource Stat}">
                                     <TextBlock Text="活跃程序" Style="{StaticResource SecondaryText}" ToolTip="此刻正在读写的应用与服务数量" />
-                                    <TextBlock Text="{Binding ActiveProcessCount}" Style="{StaticResource StatValueText}" />
-                                    <TextBlock Text="{Binding TotalObservedProcessCount, StringFormat=共出现 {0}}" Style="{StaticResource SecondaryText}" />
+                                    <TextBlock Text="{Binding Overview.ActiveProcessCount}" Style="{StaticResource StatValueText}" />
+                                    <TextBlock Text="{Binding Overview.TotalObservedProcessCount, StringFormat=共出现 {0}}" Style="{StaticResource SecondaryText}" />
                                 </StackPanel>
                             </Grid>
 
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
-                                <StackPanel Orientation="Horizontal" Visibility="{Binding IsChartExpanded, Converter={StaticResource VisibleWhen}}">
+                                <StackPanel Orientation="Horizontal" Visibility="{Binding Overview.IsChartExpanded, Converter={StaticResource VisibleWhen}}">
                                     <ToggleButton Content="对数刻度"
                                                   Style="{StaticResource SubtleButtonStyle}"
                                                   Margin="0,0,6,0"
-                                                  IsChecked="{Binding UseLogScale}"
+                                                  IsChecked="{Binding Overview.UseLogScale}"
                                                   ToolTip="让少量读写与突发高峰能同时看清" />
                                     <Border Style="{StaticResource SegmentTrackStyle}">
                                         <StackPanel Orientation="Horizontal">
                                             <RadioButton Content="1 分钟"
                                                          GroupName="ChartWindow"
                                                          Style="{StaticResource SegmentStyle}"
-                                                         IsChecked="{Binding ChartWindowSeconds, Converter={StaticResource ValueEquals}, ConverterParameter=60}" />
+                                                         IsChecked="{Binding Overview.ChartWindowSeconds, Converter={StaticResource ValueEquals}, ConverterParameter=60}" />
                                             <RadioButton Content="5 分钟"
                                                          GroupName="ChartWindow"
                                                          Style="{StaticResource SegmentStyle}"
-                                                         IsChecked="{Binding ChartWindowSeconds, Converter={StaticResource ValueEquals}, ConverterParameter=300}" />
+                                                         IsChecked="{Binding Overview.ChartWindowSeconds, Converter={StaticResource ValueEquals}, ConverterParameter=300}" />
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>
@@ -321,7 +321,7 @@
                                             <Setter Property="ToolTip" Value="收起曲线" />
                                             <Setter Property="AutomationProperties.Name" Value="收起曲线" />
                                             <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsChartExpanded}" Value="False">
+                                                <DataTrigger Binding="{Binding Overview.IsChartExpanded}" Value="False">
                                                     <Setter Property="Content" Value="&#xE70D;" />
                                                     <Setter Property="ToolTip" Value="显示曲线" />
                                                     <Setter Property="AutomationProperties.Name" Value="显示曲线" />
@@ -335,10 +335,10 @@
 
                         <controls:ThroughputChartControl Height="150"
                                                          Margin="-14,8,0,0"
-                                                         Visibility="{Binding IsChartExpanded, Converter={StaticResource VisibleWhen}}"
-                                                         Points="{Binding ChartPoints}"
-                                                         WindowSeconds="{Binding ChartWindowSeconds}"
-                                                         UseLogScale="{Binding UseLogScale}"
+                                                         Visibility="{Binding Overview.IsChartExpanded, Converter={StaticResource VisibleWhen}}"
+                                                         Points="{Binding Overview.ChartPoints}"
+                                                         WindowSeconds="{Binding Overview.ChartWindowSeconds}"
+                                                         UseLogScale="{Binding Overview.UseLogScale}"
                                                          IsLive="{Binding IsMonitoring}"
                                                          ReadBrush="{DynamicResource ReadBrush}"
                                                          WriteBrush="{DynamicResource WriteBrush}"
@@ -384,39 +384,39 @@
                                     <ContextMenu Opened="OnProcessesMenuOpened" Closed="OnProcessesMenuClosed">
                                         <MenuItem Header="查看详情"
                                                   InputGestureText="Enter"
-                                                  Command="{Binding OpenDetailsCommand}"
+                                                  Command="{Binding Actions.OpenDetailsCommand}"
                                                   CommandParameter="{Binding Processes.SelectedProcess}" />
                                         <Separator />
                                         <MenuItem Header="打开程序所在文件夹"
-                                                  Command="{Binding OpenExecutableFolderCommand}"
+                                                  Command="{Binding Actions.OpenExecutableFolderCommand}"
                                                   CommandParameter="{Binding Processes.SelectedProcess}"
                                                   IsEnabled="{Binding Processes.SelectedProcess.HasExecutablePath, FallbackValue=False}" />
                                         <MenuItem Header="复制程序路径"
-                                                  Command="{Binding CopyTextCommand}"
+                                                  Command="{Binding Actions.CopyTextCommand}"
                                                   CommandParameter="{Binding Processes.SelectedProcess.ExecutablePath}"
                                                   IsEnabled="{Binding Processes.SelectedProcess.HasExecutablePath, FallbackValue=False}" />
                                         <Separator />
                                         <MenuItem Header="打开当前文件所在文件夹"
-                                                  Command="{Binding OpenActiveFileFolderCommand}"
+                                                  Command="{Binding Actions.OpenActiveFileFolderCommand}"
                                                   CommandParameter="{Binding Processes.SelectedProcess.PrimaryFilePath}"
                                                   IsEnabled="{Binding Processes.SelectedProcess.HasPrimaryFilePath, FallbackValue=False}" />
                                         <MenuItem Header="复制当前文件路径"
                                                   InputGestureText="Ctrl+C"
-                                                  Command="{Binding CopyTextCommand}"
+                                                  Command="{Binding Actions.CopyTextCommand}"
                                                   CommandParameter="{Binding Processes.SelectedProcess.PrimaryFilePath}"
                                                   IsEnabled="{Binding Processes.SelectedProcess.HasPrimaryFilePath, FallbackValue=False}" />
                                         <Separator />
                                         <MenuItem Header="停止服务…"
-                                                  Command="{Binding StopServiceCommand}"
+                                                  Command="{Binding Actions.StopServiceCommand}"
                                                   CommandParameter="{Binding Processes.SelectedProcess}"
                                                   Visibility="{Binding Processes.SelectedProcess.CanControlService, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                                         <MenuItem Header="重启服务…"
-                                                  Command="{Binding RestartServiceCommand}"
+                                                  Command="{Binding Actions.RestartServiceCommand}"
                                                   CommandParameter="{Binding Processes.SelectedProcess}"
                                                   Visibility="{Binding Processes.SelectedProcess.CanControlService, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                                         <MenuItem Header="终止进程…"
                                                   InputGestureText="Delete"
-                                                  Command="{Binding TerminateProcessCommand}"
+                                                  Command="{Binding Actions.TerminateProcessCommand}"
                                                   CommandParameter="{Binding Processes.SelectedProcess}"
                                                   IsEnabled="{Binding Processes.SelectedProcess.CanTerminateProcess, FallbackValue=False}" />
                                     </ContextMenu>
@@ -522,22 +522,22 @@
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                                             <Button Content="详情"
                                                     Style="{StaticResource SubtleButtonStyle}"
-                                                    Command="{Binding OpenDetailsCommand}"
+                                                    Command="{Binding Actions.OpenDetailsCommand}"
                                                     CommandParameter="{Binding Processes.SelectedProcess}"
                                                     ToolTip="程序路径、启动命令行等（Enter）" />
                                             <Button Content="打开位置"
                                                     Style="{StaticResource SubtleButtonStyle}"
-                                                    Command="{Binding OpenExecutableFolderCommand}"
+                                                    Command="{Binding Actions.OpenExecutableFolderCommand}"
                                                     CommandParameter="{Binding Processes.SelectedProcess}"
                                                     IsEnabled="{Binding Processes.SelectedProcess.HasExecutablePath, FallbackValue=False}" />
                                             <Button Content="停止服务"
                                                     Style="{StaticResource SubtleButtonStyle}"
-                                                    Command="{Binding StopServiceCommand}"
+                                                    Command="{Binding Actions.StopServiceCommand}"
                                                     CommandParameter="{Binding Processes.SelectedProcess}"
                                                     Visibility="{Binding Processes.SelectedProcess.CanControlService, Converter={StaticResource VisibleWhen}, FallbackValue=Collapsed}" />
                                             <Button Content="终止进程"
                                                     Style="{StaticResource SubtleButtonStyle}"
-                                                    Command="{Binding TerminateProcessCommand}"
+                                                    Command="{Binding Actions.TerminateProcessCommand}"
                                                     CommandParameter="{Binding Processes.SelectedProcess}"
                                                     IsEnabled="{Binding Processes.SelectedProcess.CanTerminateProcess, FallbackValue=False}"
                                                     ToolTip="系统关键进程，以及同时承载多个服务的进程不能直接终止（Delete）" />
@@ -570,11 +570,11 @@
                                         <DataGrid.ContextMenu>
                                             <ContextMenu>
                                                 <MenuItem Header="打开文件所在文件夹"
-                                                          Command="{Binding OpenActiveFileFolderCommand}"
+                                                          Command="{Binding Actions.OpenActiveFileFolderCommand}"
                                                           CommandParameter="{Binding PlacementTarget.SelectedItem.FilePath, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                                                 <MenuItem Header="复制文件路径"
                                                           InputGestureText="Ctrl+C"
-                                                          Command="{Binding CopyTextCommand}"
+                                                          Command="{Binding Actions.CopyTextCommand}"
                                                           CommandParameter="{Binding PlacementTarget.SelectedItem.FilePath, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                                             </ContextMenu>
                                         </DataGrid.ContextMenu>
@@ -627,11 +627,11 @@
                                                   CommandParameter="{Binding ActivityLog.SelectedEntry}" />
                                         <Separator />
                                         <MenuItem Header="打开文件所在文件夹"
-                                                  Command="{Binding OpenActiveFileFolderCommand}"
+                                                  Command="{Binding Actions.OpenActiveFileFolderCommand}"
                                                   CommandParameter="{Binding ActivityLog.SelectedEntry.FilePath}" />
                                         <MenuItem Header="复制文件路径"
                                                   InputGestureText="Ctrl+C"
-                                                  Command="{Binding CopyTextCommand}"
+                                                  Command="{Binding Actions.CopyTextCommand}"
                                                   CommandParameter="{Binding ActivityLog.SelectedEntry.FilePath}" />
                                     </ContextMenu>
                                 </DataGrid.ContextMenu>
