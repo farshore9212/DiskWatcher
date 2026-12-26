@@ -88,6 +88,13 @@ internal sealed class GridKeyboardFocus
                 return;
             }
 
+            // 行容器被移除后，焦点会落空、落到窗口或表格本身；落在其他控件上说明用户已经离开，不能抢回来
+            if (Keyboard.FocusedElement is not (null or Window) && !_grid.IsKeyboardFocusWithin)
+            {
+                _item = null;
+                return;
+            }
+
             object? target = _grid.Items.Contains(_item) ? _item : _grid.SelectedItem ?? (_grid.Items.Count > 0 ? _grid.Items[0] : null);
             if (target is null || (Keyboard.FocusedElement as FrameworkElement)?.DataContext == target)
             {
