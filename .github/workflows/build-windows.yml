@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       benchmark:
-        description: 同时运行实测（约 8 分钟，结果与截图输出在日志中）
-        type: boolean
-        default: false
+        description: 要运行的实测步骤（all 或以逗号分隔的步骤名，见 scripts/benchmark.ps1）；留空则不运行
+        type: string
+        default: ''
 
 # 默认只读；只有打标签发布的 release 任务才拥有写权限
 permissions:
@@ -49,7 +49,7 @@ jobs:
           retention-days: 7
 
   benchmark:
-    if: inputs.benchmark
+    if: inputs.benchmark != ''
     runs-on: windows-latest
 
     steps:
@@ -67,7 +67,9 @@ jobs:
 
       - name: Benchmark published executable
         shell: pwsh
-        run: ./scripts/benchmark.ps1
+        env:
+          STEPS: ${{ inputs.benchmark }}
+        run: ./scripts/benchmark.ps1 -Only ($env:STEPS -split ',')
 
       # Artifact 存储配额可能已用尽，因此把截图以 Base64 写进日志
       - name: Print screenshots

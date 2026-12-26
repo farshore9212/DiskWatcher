@@ -38,7 +38,7 @@ internal static class LoadGen
             case "churn": return Churn(seconds);
         }
 
-        Console.WriteLine("{{\"ops\":{0},\"bytes\":{1},\"seconds\":{2:F2}}}", _ops, _bytes, watch.Elapsed.TotalSeconds);
+        Console.WriteLine("{{ \"ops\": {0}, \"bytes\": {1}, \"seconds\": {2:F2} }}", _ops, _bytes, watch.Elapsed.TotalSeconds);
         return 0;
     }
 
@@ -145,7 +145,7 @@ internal static class LoadGen
             processes++;
         }
         Directory.Delete(directory, true);
-        Console.WriteLine("{{\"files\":{0},\"processes\":{1}}}", files, processes);
+        Console.WriteLine("{{ \"files\": {0}, \"processes\": {1} }}", files, processes);
         return 0;
     }
 }

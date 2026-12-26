@@ -9,7 +9,9 @@
 [CmdletBinding()]
 param(
     [string]$ExePath = "dist/win-x64/DiskWatcher.exe",
-    [string]$OutputDir = "dist/benchmark"
+    [string]$OutputDir = "dist/benchmark",
+    # 只运行指定步骤，例如 light,session-killed；默认全部运行
+    [string[]]$Only = @("all")
 )
 
 $ErrorActionPreference = "Stop"
@@ -147,8 +149,18 @@ function Export-Processes([string]$Name) {
     return @(Import-Csv $path)
 }
 
+# 负载生成器知道自己实际读写了多少，与导出的统计对比即可得到准确度
+function Compare-Statistics([string]$Label, [string]$FileName, $Truth, [int]$ProcessId) {
+    $row = Export-Processes $FileName | Where-Object { $_.PSObject.Properties.Value -contains "$ProcessId" } | Select-Object -First 1
+    Write-Host ($row | ConvertTo-Json -Compress)
+    $bytes = [long]$row."累计读取(B)" + [long]$row."累计写入(B)"
+    Set-Result "$Label 统计/实际字节(准确度)" ("{0} / {1} ({2:P2})" -f $bytes, $Truth.bytes, ($bytes / $Truth.bytes))
+}
+
 # 单步失败不影响其余测量
 function Step([string]$Name, [scriptblock]$Body) {
+    if ($Only -notcontains "all" -and $Only -notcontains $Name) { return }
+    if ($Name -ne "startup" -and ($null -eq $app -or $app.HasExited)) { $null = Start-App; Start-Sleep -Seconds 3 }
     $watch = [Diagnostics.Stopwatch]::StartNew()
     try { & $Body } catch { Write-Host "ERROR $Name : $_ $($_.ScriptStackTrace)"; try { Save-Shot "error-$Name" } catch { } }
     Write-Host ("---- {0} {1:N0}s" -f $Name, $watch.Elapsed.TotalSeconds)
@@ -167,7 +179,6 @@ Step "startup" {
 }
 
 Step "light" {
-    $null = Start-App
     $load = Start-Load "light", "55"
     Start-Sleep -Seconds 20
     Set-Result "CPU 轻负载 曲线展开(%单核)" (Measure-Cpu 15)
@@ -192,9 +203,7 @@ Step "heavy-disk" {
     Set-Result "高负载 实际次数" $output.ops
     Set-Result "高负载 每秒次数" ([Math]::Round($output.ops / $output.seconds))
     Start-Sleep -Seconds 3
-    $rows = Export-Processes "disk" | Where-Object { $_.PSObject.Properties.Value -contains "$($load.Id)" }
-    Write-Host ($rows | ConvertTo-Json -Compress)
-    $script:diskTruth = $output
+    Compare-Statistics "硬盘模式" "disk" $output $load.Id
     $dropped = Get-Dropped
     Set-Result "高负载 硬盘模式 系统丢弃/未及处理" ($dropped -join " / ")
 }
@@ -209,8 +218,7 @@ Step "heavy-logical" {
     Set-Result "文件模式 每秒次数" ([Math]::Round($output.ops / $output.seconds))
     Set-Result "文件模式 实际次数/字节" "$($output.ops) / $($output.bytes)"
     Start-Sleep -Seconds 3
-    $rows = Export-Processes "logical" | Where-Object { $_.PSObject.Properties.Value -contains "$($load.Id)" }
-    Write-Host ($rows | ConvertTo-Json -Compress)
+    Compare-Statistics "文件模式" "logical" $output $load.Id
     Set-Result "文件模式 系统丢弃/未及处理" ((Get-Dropped) -join " / ")
     $null = Invoke-Click "硬盘读写" 2000
 }
@@ -228,7 +236,7 @@ Step "accessibility" {
 
 function Measure-Contrast([string]$Theme) {
     $r = (Get-AppWindows)[0].Current.BoundingRectangle
-    $texts = @(Get-Elements | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Text -and -not $_.Current.IsOffscreen -and $_.Current.IsEnabled -and $_.Current.Name })
+    $texts = @(Get-Elements | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Text -and -not $_.Current.IsOffscreen -and $_.Current.IsEnabled -and $_.Current.Name -and [double]::IsFinite($_.Current.BoundingRectangle.X) })
     $rects = [int[]]@($texts | ForEach-Object { $b = $_.Current.BoundingRectangle; [int]$b.X, [int]$b.Y, [int]$b.Width, [int]$b.Height })
     $ratios = [Bench.Win32]::Contrast($rects)
     $low = @(for ($i = 0; $i -lt $texts.Count; $i++) { if ($ratios[$i] -gt 1.05 -and $ratios[$i] -lt 4.5) { "{0}={1:N1}" -f $texts[$i].Current.Name, $ratios[$i] } })
@@ -312,6 +320,6 @@ Step "kill-restart" {
     Set-Result "退出后会话已清理" (-not (Test-Session))
 }
 
-if (-not $app.HasExited) { $app.Kill() }
+if ($app -and -not $app.HasExited) { $app.Kill() }
 $results | ConvertTo-Json | Set-Content (Join-Path $OutputDir "results.json")
 exit 0
