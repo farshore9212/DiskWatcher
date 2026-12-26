@@ -21,7 +21,7 @@ $SessionName = "DiskWatcher-Kernel-Session"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 $Uia = [System.Windows.Automation.AutomationElement]
 $results = [ordered]@{}
-$CyclesPerSecond = (Get-ItemProperty HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0)."~MHz" * 1e6
+$CyclesPerSecond = [Microsoft.Win32.Registry]::GetValue("HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "~MHz", 0) * 1e6
 
 $null = New-Item -ItemType Directory -Force $OutputDir
 $OutputDir = (Resolve-Path $OutputDir).Path
