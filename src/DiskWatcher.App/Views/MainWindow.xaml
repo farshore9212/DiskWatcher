@@ -262,7 +262,7 @@
                                     </Style>
                                 </WrapPanel.Resources>
 
-                                <StackPanel Style="{StaticResource Stat}" MinWidth="152">
+                                <StackPanel Style="{StaticResource Stat}" MinWidth="148">
                                     <StackPanel Orientation="Horizontal">
                                         <Rectangle Style="{StaticResource SeriesKey}" Fill="{DynamicResource ReadBrush}" />
                                         <TextBlock Text="读取" Style="{StaticResource SecondaryText}" />
@@ -271,7 +271,7 @@
                                     <TextBlock Text="{Binding Overview.SessionCumulativeReadBytes, Converter={StaticResource Size}, StringFormat=累计 {0}}" Style="{StaticResource SecondaryText}" />
                                 </StackPanel>
 
-                                <StackPanel Style="{StaticResource Stat}" MinWidth="152">
+                                <StackPanel Style="{StaticResource Stat}" MinWidth="148">
                                     <StackPanel Orientation="Horizontal">
                                         <Rectangle Style="{StaticResource SeriesKey}" Fill="{DynamicResource WriteBrush}" />
                                         <TextBlock Text="写入" Style="{StaticResource SecondaryText}" />

@@ -180,11 +180,11 @@ if ($BaselineExe) {
     foreach ($name in "基线", "当前", "当前", "基线", "基线", "当前") {
         $exe = $versions[$name]
         $times = foreach ($i in 1..3) { Start-App; Start-Sleep -Seconds 1; if ($i -lt 3) { $null = Stop-App } }
-        Start-Sleep -Seconds 12
+        Start-Sleep -Seconds 25 # 刚启动时的即时编译会占用 CPU，等它结束
         $sample = [pscustomobject]@{ Startup = ($times | Sort-Object)[1]; Cpu = Measure-Cpu 12; Memory = (Get-Resources).WorkingSet; Private = (Get-Resources).Private; CpuMinimized = 0 }
         $null = [Bench.Win32]::ShowWindow($app.MainWindowHandle, 6)
-        Start-Sleep -Seconds 1
-        $sample.CpuMinimized = Measure-Cpu 6
+        Start-Sleep -Seconds 5
+        $sample.CpuMinimized = Measure-Cpu 15
         $null = Stop-App
         $samples[$name] += $sample
     }
