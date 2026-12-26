@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      benchmark:
+        description: 同时运行实测（约 8 分钟，结果与截图输出在日志中）
+        type: boolean
+        default: false
 
 # 默认只读；只有打标签发布的 release 任务才拥有写权限
 permissions:
@@ -42,6 +47,36 @@ jobs:
             dist/DiskWatcher-win-x64.zip
             dist/screenshot.png
           retention-days: 7
+
+  benchmark:
+    if: inputs.benchmark
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publish
+        shell: pwsh
+        run: ./scripts/publish-win-x64.ps1 -SkipTests
+
+      - name: Benchmark published executable
+        shell: pwsh
+        run: ./scripts/benchmark.ps1
+
+      # Artifact 存储配额可能已用尽，因此把截图以 Base64 写进日志
+      - name: Print screenshots
+        shell: pwsh
+        run: |
+          foreach ($file in Get-ChildItem dist/benchmark -Filter *.jpg) {
+            $data = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file.FullName))
+            for ($i = 0; $i -lt $data.Length; $i += 4000) { "IMG|$($file.BaseName)|$($data.Substring($i, [Math]::Min(4000, $data.Length - $i)))" }
+          }
 
   # 重新打包而不是复用 build 任务的 Artifact：Artifact 存储配额用尽时上传会失败，不应因此无法发布
   release:
