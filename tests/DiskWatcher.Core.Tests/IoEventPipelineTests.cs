@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using DiskWatcher.Core.Engine;
 using DiskWatcher.Core.Models;
 using DiskWatcher.Tests.Shared;
@@ -80,6 +81,14 @@ public sealed class IoEventPipelineTests
         pipeline.Enqueue(SampleData.CreateEvent(1), 0);
 
         Assert.True(await pipeline.DrainAsync(Timeout));
+
+        // 处理任务收到停止信号后才退出；线程池繁忙时可能晚于 Dispose 返回
+        var watch = Stopwatch.StartNew();
+        while (pipeline.IsConsuming && watch.Elapsed < Timeout)
+        {
+            await Task.Delay(5);
+        }
+
         Assert.False(pipeline.IsConsuming);
     }
 }

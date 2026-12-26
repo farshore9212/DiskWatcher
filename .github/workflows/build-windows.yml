@@ -12,6 +12,10 @@ on:
         description: 要运行的实测步骤（all 或以逗号分隔的步骤名，见 scripts/benchmark.ps1）；留空则不运行
         type: string
         default: ''
+      baseline:
+        description: 同时与该提交在同一台机器上交替对比启动、CPU 与内存；留空则不对比
+        type: string
+        default: ''
 
 # 默认只读；只有打标签发布的 release 任务才拥有写权限
 permissions:
@@ -81,11 +85,22 @@ jobs:
         shell: pwsh
         run: ./scripts/publish-win-x64.ps1 -SkipTests
 
+      - name: Publish baseline
+        if: inputs.baseline != ''
+        shell: pwsh
+        env:
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          git fetch --depth 1 origin $env:BASELINE
+          git worktree add --detach ../baseline FETCH_HEAD
+          ../baseline/scripts/publish-win-x64.ps1 -SkipTests
+
       - name: Benchmark published executable
         shell: pwsh
         env:
           STEPS: ${{ inputs.benchmark }}
-        run: ./scripts/benchmark.ps1 -Only ($env:STEPS -split ',')
+          BASELINE_EXE: ${{ inputs.baseline != '' && '../baseline/dist/win-x64/DiskWatcher.exe' || '' }}
+        run: ./scripts/benchmark.ps1 -Only ($env:STEPS -split ',') -BaselineExe $env:BASELINE_EXE
 
       # Artifact 存储配额可能已用尽，因此把截图以 Base64 写进日志
       - name: Print screenshots

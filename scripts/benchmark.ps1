@@ -11,7 +11,9 @@ param(
     [string]$ExePath = "dist/win-x64/DiskWatcher.exe",
     [string]$OutputDir = "dist/benchmark",
     # 只运行指定步骤，例如 light,session-killed；默认全部运行
-    [string[]]$Only = @("all")
+    [string[]]$Only = @("all"),
+    # 用于对比的另一个版本。不同机器之间的差异往往大于版本之间的差异，因此要在同一台机器上交替测量
+    [string]$BaselineExe
 )
 
 $ErrorActionPreference = "Stop"
@@ -171,6 +173,28 @@ Write-Host "分辨率：$([Bench.Win32]::SetResolution(1920, 1080))；处理器�
 Remove-Item HKCU:\Software\DiskWatcher -Recurse -ErrorAction SilentlyContinue
 
 # 注意顺序：UI 自动化会让 WPF 建立整棵自动化树，CPU 与内存必须在第一次使用它之前测完
+if ($BaselineExe) {
+    $versions = [ordered]@{ "基线" = (Resolve-Path $BaselineExe).Path; "当前" = $exe }
+    $samples = @{ "基线" = @(); "当前" = @() }
+    $load = Start-Load "light", "400"
+    foreach ($name in "基线", "当前", "当前", "基线", "基线", "当前") {
+        $exe = $versions[$name]
+        $times = foreach ($i in 1..3) { Start-App; Start-Sleep -Seconds 1; if ($i -lt 3) { $null = Stop-App } }
+        Start-Sleep -Seconds 12
+        $sample = [pscustomobject]@{ Startup = ($times | Sort-Object)[1]; Cpu = Measure-Cpu 12; Memory = (Get-Resources).WorkingSet; Private = (Get-Resources).Private; CpuMinimized = 0 }
+        $null = [Bench.Win32]::ShowWindow($app.MainWindowHandle, 6)
+        Start-Sleep -Seconds 1
+        $sample.CpuMinimized = Measure-Cpu 6
+        $null = Stop-App
+        $samples[$name] += $sample
+    }
+    $load.Kill()
+    $exe = $versions["当前"]
+    foreach ($metric in "Startup", "Cpu", "CpuMinimized", "Memory", "Private") {
+        Set-Result "同机对比 $metric 基线 | 当前" "$($samples["基线"].$metric -join ' / ') | $($samples["当前"].$metric -join ' / ')"
+    }
+}
+
 Step "startup" {
     $times = foreach ($i in 1..3) { Start-App; Start-Sleep -Seconds 2; $code = Stop-App }
     Set-Result "启动到窗口(秒)" ($times -join " / ")
@@ -235,11 +259,13 @@ Step "accessibility" {
 }
 
 function Measure-Contrast([string]$Theme) {
-    $r = (Get-AppWindows)[0].Current.BoundingRectangle
-    $texts = @(Get-Elements | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Text -and -not $_.Current.IsOffscreen -and $_.Current.IsEnabled -and $_.Current.Name -and [double]::IsFinite($_.Current.BoundingRectangle.X) })
-    $rects = [int[]]@($texts | ForEach-Object { $b = $_.Current.BoundingRectangle; [int]$b.X, [int]$b.Y, [int]$b.Width, [int]$b.Height })
+    # 列表每秒刷新，元素随时可能消失，因此名称与位置只读取一次
+    $texts = @(Get-Elements | ForEach-Object { $_.Current } | Where-Object { $_.ControlType -eq [System.Windows.Automation.ControlType]::Text -and -not $_.IsOffscreen -and $_.IsEnabled -and $_.Name } |
+        ForEach-Object { [pscustomobject]@{ Name = $_.Name; Bounds = $_.BoundingRectangle } } |
+        Where-Object { [double]::IsFinite($_.Bounds.X) -and $_.Bounds.Width -ge 1 })
+    $rects = [int[]]@($texts | ForEach-Object { [int]$_.Bounds.X, [int]$_.Bounds.Y, [int]$_.Bounds.Width, [int]$_.Bounds.Height })
     $ratios = [Bench.Win32]::Contrast($rects)
-    $low = @(for ($i = 0; $i -lt $texts.Count; $i++) { if ($ratios[$i] -gt 1.05 -and $ratios[$i] -lt 4.5) { "{0}={1:N1}" -f $texts[$i].Current.Name, $ratios[$i] } })
+    $low = @(for ($i = 0; $i -lt $texts.Count; $i++) { if ($ratios[$i] -gt 1.05 -and $ratios[$i] -lt 4.5) { "{0}={1:N1}" -f $texts[$i].Name, $ratios[$i] } })
     Set-Result "对比度 $Theme 文字数/低于4.5" "$($texts.Count) / $($low.Count)"
     Write-Host "LOW $Theme : $($low -join ' ; ')"
 }
