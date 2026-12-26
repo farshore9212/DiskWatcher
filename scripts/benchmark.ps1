@@ -21,6 +21,7 @@ $SessionName = "DiskWatcher-Kernel-Session"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 $Uia = [System.Windows.Automation.AutomationElement]
 $results = [ordered]@{}
+$CyclesPerSecond = (Get-ItemProperty HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0)."~MHz" * 1e6
 
 $null = New-Item -ItemType Directory -Force $OutputDir
 $OutputDir = (Resolve-Path $OutputDir).Path
@@ -76,10 +77,9 @@ function Start-Load([string[]]$Arguments) {
 }
 
 function Measure-Cpu([int]$Seconds) {
-    $app.Refresh(); $before = $app.TotalProcessorTime; $watch = [Diagnostics.Stopwatch]::StartNew()
+    $before = [Bench.Win32]::GetCycles($app.Handle); $watch = [Diagnostics.Stopwatch]::StartNew()
     Start-Sleep -Seconds $Seconds
-    $app.Refresh()
-    return [Math]::Round(($app.TotalProcessorTime - $before).TotalSeconds / $watch.Elapsed.TotalSeconds * 100, 1)
+    return [Math]::Round(([Bench.Win32]::GetCycles($app.Handle) - $before) / $CyclesPerSecond / $watch.Elapsed.TotalSeconds * 100, 1)
 }
 
 function Get-Resources {
@@ -219,7 +219,6 @@ Step "light" {
 Step "heavy-disk" {
     $load = Start-Load "disk", "20", "16"
     Start-Sleep -Seconds 4
-    $before = $app.TotalProcessorTime
     $latency = [Bench.Win32]::MeasureLatency($app.MainWindowHandle, 12000)
     Set-Result "高负载 界面响应 p50/p95/p99/最大(ms)" $latency
     Set-Result "CPU 高负载(%单核)" (Measure-Cpu 3)

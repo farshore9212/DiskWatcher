@@ -2,7 +2,7 @@
 
 **硬盘灯一直在闪，到底是谁在读写？** DiskWatcher 打开就能看到此刻有哪些程序、Windows 服务在读写你的硬盘，速度多快、碰了哪些文件。
 
-![主界面：谁在读写、多快、读写了哪些文件](docs/images/overview.png)
+![主界面：谁在读写、多快、读写了哪些文件](docs/images/overview.jpg)
 
 适合用来弄清楚：
 

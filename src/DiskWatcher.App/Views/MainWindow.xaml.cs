@@ -167,6 +167,10 @@ public sealed partial class MainWindow : Window, IDisposable
             // 新标签页的内容在下一次布局后才就位
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => Motion.SlideIn(_viewModel.SelectedTabIndex == 0 ? ProcessesGrid : LogsGrid, offsetY: 6));
         }
+        else if (IsLoaded && e.PropertyName is (nameof(MainViewModel.Theme) or nameof(MainViewModel.IgnoreSelfIo) or nameof(MainViewModel.KeepRunningInBackground)))
+        {
+            SavePreferences(); // 不等到关闭窗口：程序可能在后台驻留很久，期间被强行结束也不应丢掉刚改的设置
+        }
     }
 
     // ---------------------------------------------------------------- 键盘

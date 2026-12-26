@@ -24,6 +24,16 @@ namespace Bench
         [DllImport("user32.dll", CharSet = CharSet.Ansi)] private static extern int EnumDisplaySettingsA(string device, int mode, byte[] settings);
         [DllImport("user32.dll", CharSet = CharSet.Ansi)] private static extern int ChangeDisplaySettingsA(byte[] settings, int flags);
 
+        [DllImport("kernel32.dll")] static extern bool QueryProcessCycleTime(IntPtr process, out ulong cycles);
+
+        // 进程的 CPU 时间按时钟节拍（约 15 毫秒）记账，每秒只忙几毫秒的程序会被严重多记或漏记；CPU 周期数没有这个问题
+        public static ulong GetCycles(IntPtr process)
+        {
+            ulong cycles;
+            QueryProcessCycleTime(process, out cycles);
+            return cycles;
+        }
+
         public static void EnableAnimations() { SystemParametersInfoW(0x1043, 0, new IntPtr(1), 3); }
 
         public static string SetResolution(int width, int height)

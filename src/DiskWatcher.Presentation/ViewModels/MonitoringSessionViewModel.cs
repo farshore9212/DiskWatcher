@@ -154,7 +154,7 @@ public sealed partial class MonitoringSessionViewModel : ObservableObject, IDisp
         IsRecovering = _recovery.TryBegin();
         if (!IsRecovering)
         {
-            ErrorMessage = $"{reason} 短时间内已多次中断，可能有其他程序在使用同名会话，因此没有自动恢复。";
+            ErrorMessage = "监控在短时间内多次被其他程序停止，已不再自动恢复。请先关闭正在使用磁盘监控会话的其他工具。";
         }
     });
 

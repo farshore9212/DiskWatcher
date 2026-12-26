@@ -142,7 +142,7 @@ public sealed class EtwDiskIoMonitor : IDiskIoMonitor
 
         if (error is null)
         {
-            MonitorStoppedUnexpectedly?.Invoke("ETW 内核监控会话已意外停止（可能被其他系统工具外部中止），请点击“开始监控”重新启动。");
+            MonitorStoppedUnexpectedly?.Invoke("监控被中断，可能是其他系统工具停掉了它的监控会话。");
         }
         else
         {

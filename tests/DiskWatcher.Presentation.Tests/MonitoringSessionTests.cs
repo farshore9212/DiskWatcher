@@ -169,7 +169,7 @@ public sealed class MonitoringSessionTests : IDisposable
 
         _monitor.SimulateUnexpectedStop("会话被外部中止。");
         Assert.False(_session.IsRecovering);
-        Assert.Contains("没有自动恢复", _session.ErrorMessage);
+        Assert.Contains("不再自动恢复", _session.ErrorMessage);
         await WaitSecondsAsync(10);
         Assert.False(_session.IsMonitoring);
     }
