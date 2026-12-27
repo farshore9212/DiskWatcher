@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using DiskWatcher.Core.Aggregation;
 using DiskWatcher.Core.Diagnostics;
 using DiskWatcher.Core.Engine;
@@ -30,18 +31,43 @@ public sealed class MonitoringSessionTests : IDisposable
         _engine.Dispose();
     }
 
-    /// <summary>走过若干秒，并等待由此触发的恢复操作结束。</summary>
-    private async Task WaitSecondsAsync(int seconds)
+    /// <summary>走过若干秒，并执行完由此触发的恢复操作。</summary>
+    private void WaitSeconds(int seconds)
     {
+        var uiThread = new UiThread();
         for (int i = 0; i < seconds; i++)
         {
-            _scheduler.TickAll();
-            for (int wait = 0; _session.IsChanging && wait < 1000; wait++)
-            {
-                await Task.Delay(5);
-            }
+            uiThread.Run(_scheduler.TickAll, until: () => !_session.IsChanging);
+        }
+    }
 
-            Assert.False(_session.IsChanging);
+    /// <summary>
+    /// 与真实的界面线程一样，让异步操作的后续步骤排队依次执行。
+    /// 否则它们会在线程池中继续，测试可能在 IsChanging 复位之后、恢复流程走完之前就开始断言。
+    /// </summary>
+    private sealed class UiThread : SynchronizationContext
+    {
+        private readonly BlockingCollection<Action> _queue = [];
+
+        public override void Post(SendOrPostCallback d, object? state) => _queue.Add(() => d(state));
+
+        public void Run(Action action, Func<bool> until)
+        {
+            var previous = Current;
+            SetSynchronizationContext(this);
+            try
+            {
+                action();
+                while (!until())
+                {
+                    Assert.True(_queue.TryTake(out var next, Timeout), "等待异步操作超时");
+                    next();
+                }
+            }
+            finally
+            {
+                SetSynchronizationContext(previous);
+            }
         }
     }
 
@@ -116,7 +142,7 @@ public sealed class MonitoringSessionTests : IDisposable
         Assert.Contains("自动恢复", _session.Caption);
         Assert.Null(_session.ErrorMessage);
 
-        await WaitSecondsAsync(1);
+        WaitSeconds(1);
         Assert.True(_session.IsMonitoring);
         Assert.False(_session.IsRecovering);
         Assert.Contains("已自动恢复", Assert.Single(_notifications).Message);
@@ -130,9 +156,9 @@ public sealed class MonitoringSessionTests : IDisposable
         _monitor.StartError = "会话数量已达上限";
         _monitor.SimulateUnexpectedStop("会话被外部中止");
 
-        await WaitSecondsAsync(7);
+        WaitSeconds(7);
         Assert.Null(_session.ErrorMessage);
-        await WaitSecondsAsync(1);
+        WaitSeconds(1);
         Assert.Equal("会话数量已达上限", _session.ErrorMessage);
         Assert.False(_session.IsRecovering);
 
@@ -151,7 +177,7 @@ public sealed class MonitoringSessionTests : IDisposable
         await _session.ToggleCommand.ExecuteAsync(null);
         await _session.ToggleCommand.ExecuteAsync(null);
 
-        await WaitSecondsAsync(10);
+        WaitSeconds(10);
         Assert.False(_session.IsMonitoring); // 用户已主动暂停，不应再被自动启动
         Assert.Empty(_notifications);
     }
@@ -163,14 +189,14 @@ public sealed class MonitoringSessionTests : IDisposable
         for (int i = 0; i < 3; i++)
         {
             _monitor.SimulateUnexpectedStop("会话被外部中止。");
-            await WaitSecondsAsync(1);
+            WaitSeconds(1);
             Assert.True(_session.IsMonitoring);
         }
 
         _monitor.SimulateUnexpectedStop("会话被外部中止。");
         Assert.False(_session.IsRecovering);
         Assert.Contains("不再自动恢复", _session.ErrorMessage);
-        await WaitSecondsAsync(10);
+        WaitSeconds(10);
         Assert.False(_session.IsMonitoring);
     }
 }
