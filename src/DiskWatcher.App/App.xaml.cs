@@ -6,6 +6,7 @@ using DiskWatcher.Core.Diagnostics;
 using DiskWatcher.Core.Engine;
 using DiskWatcher.Presentation.ViewModels;
 using DiskWatcher.Windows.Actions;
+using DiskWatcher.Windows.Diagnostics;
 using DiskWatcher.Windows.Disks;
 using DiskWatcher.Windows.Etw;
 using DiskWatcher.Windows.Processes;
@@ -17,14 +18,19 @@ public sealed partial class App : Application, IDisposable
     private const string ProductName = "DiskWatcher";
 
     private readonly DiagnosticsLogBuffer _diagnostics = new(capacity: 500);
+    private readonly UnexpectedErrorLog _errorLog;
     private readonly HashSet<string> _reportedErrors = [];
     private SingleInstanceGuard? _instanceGuard;
     private MainViewModel? _mainViewModel;
     private bool _isErrorDialogOpen;
 
+    public App() => _errorLog = new UnexpectedErrorLog(_diagnostics, AppVersion.Current, WindowsErrorLog.Write);
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        DispatcherUnhandledException += OnDispatcherUnhandledException;
+        BackgroundErrorHandler.Attach(_errorLog);
 
         _instanceGuard = SingleInstanceGuard.TryAcquire();
         if (_instanceGuard is null)
@@ -43,7 +49,6 @@ public sealed partial class App : Application, IDisposable
         }
 
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Dispose();
-        DispatcherUnhandledException += OnDispatcherUnhandledException;
 
         _diagnostics.Info("App", $"DiskWatcher 启动（PID={Environment.ProcessId}，.NET {Environment.Version}）。");
 
@@ -72,16 +77,15 @@ public sealed partial class App : Application, IDisposable
     }
 
     /// <summary>
-    /// 界面异常一律写入诊断日志，但同一错误只弹窗一次，且同一时刻最多一个弹窗：
+    /// 界面异常一律记录，但同一错误只弹窗一次，且同一时刻最多一个弹窗：
     /// 弹窗期间消息循环仍在运行，每秒触发的定时器若持续报错会不断叠加新弹窗。
     /// </summary>
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
-        _diagnostics.Error("UI", $"未捕获 UI 异常：{e.Exception}");
+        _errorLog.Record("UI", "界面异常", e.Exception);
         e.Handled = true;
 
-        string signature = $"{e.Exception.GetType().FullName}|{e.Exception.TargetSite}|{e.Exception.Message}";
-        if (!_isErrorDialogOpen && _reportedErrors.Add(signature))
+        if (!_isErrorDialogOpen && _reportedErrors.Add(UnexpectedErrorLog.SignatureOf(e.Exception)))
         {
             _isErrorDialogOpen = true;
             try

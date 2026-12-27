@@ -1,5 +1,5 @@
-using System.Reflection;
 using System.Windows;
+using DiskWatcher.App.Infrastructure;
 
 namespace DiskWatcher.App.Views;
 
@@ -23,19 +23,8 @@ public partial class AboutDialog : Window
     public AboutDialog()
     {
         InitializeComponent();
-        VersionText.Text = $"版本 {GetVersion()} · .NET {Environment.Version}";
+        VersionText.Text = $"版本 {AppVersion.Current} · .NET {Environment.Version}";
         ShortcutList.ItemsSource = Shortcuts;
         Loaded += (_, _) => CloseButton.Focus();
-    }
-
-    /// <summary>版本号之后附上源码提交的前 7 位，反馈问题时能准确对应到代码。</summary>
-    private static string GetVersion()
-    {
-        var assembly = Assembly.GetExecutingAssembly();
-        string? version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        int separator = version?.IndexOf('+', StringComparison.Ordinal) ?? -1;
-        return version is not null && separator > 0 && version.Length >= separator + 8
-            ? $"{version[..separator]}（{version.Substring(separator + 1, 7)}）"
-            : version ?? assembly.GetName().Version?.ToString(3) ?? "未知";
     }
 }
