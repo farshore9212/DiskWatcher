@@ -228,7 +228,7 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
         {
             // 进程已经退出，或不允许查询
-            return $"PID {processId}";
+            return ProcessIdentity.PlaceholderName(processId);
         }
     }
 

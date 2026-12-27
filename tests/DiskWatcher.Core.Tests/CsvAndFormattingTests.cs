@@ -71,6 +71,17 @@ public sealed class CsvAndFormattingTests
     }
 
     [Theory]
+    [InlineData(0, "0")]
+    [InlineData(2.5, "2.5")]
+    [InlineData(480.4, "480")]
+    [InlineData(2979, "2,979")]
+    [InlineData(1234567.8, "1,234,568")]
+    public void ByteRateFormatter_SeparatesThousandsInIops(double iops, string expected)
+    {
+        Assert.Equal(expected, ByteRateFormatter.FormatIops(iops));
+    }
+
+    [Theory]
     [InlineData(0, "-")]
     [InlineData(0.456, "0.46 ms")]
     [InlineData(125.4, "125 ms")]

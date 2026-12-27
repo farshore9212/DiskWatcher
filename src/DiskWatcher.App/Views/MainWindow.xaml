@@ -282,8 +282,9 @@
 
                                 <StackPanel Style="{StaticResource Stat}" MinWidth="88">
                                     <TextBlock Text="每秒次数" Style="{StaticResource SecondaryText}" ToolTip="IOPS：每秒完成的读写请求数" />
-                                    <TextBlock Text="{Binding Overview.TotalIops, Converter={StaticResource Iops}}" Style="{StaticResource StatValueText}" />
-                                    <TextBlock Text="{Binding Overview.TotalCapturedEvents, StringFormat=累计 {0:N0}}" Style="{StaticResource SecondaryText}" />
+                                    <!-- 右侧留白：数字很长时不与下一项连成一串 -->
+                                    <TextBlock Text="{Binding Overview.TotalIops, Converter={StaticResource Iops}}" Style="{StaticResource StatValueText}" Margin="0,2,12,1" />
+                                    <TextBlock Text="{Binding Overview.TotalCapturedEvents, StringFormat=累计 {0:N0}}" Style="{StaticResource SecondaryText}" Margin="0,0,8,0" />
                                 </StackPanel>
 
                                 <StackPanel Style="{StaticResource Stat}" MinWidth="88">

@@ -114,8 +114,33 @@ public sealed record ProcessIdentity
                 return "System Idle";
             }
 
-            return string.IsNullOrWhiteSpace(ProcessName) ? $"PID {ProcessId}" : ProcessName;
+            return string.IsNullOrWhiteSpace(ProcessName) ? PlaceholderName(ProcessId) : ProcessName;
         }
+    }
+
+    /// <summary>进程已退出或不允许查询名称时使用的代称。</summary>
+    public static string PlaceholderName(int processId) => $"PID {processId}";
+
+    /// <summary>是否查到了真正的进程名，而不是用 PID 代称。</summary>
+    public bool HasKnownName => !string.IsNullOrWhiteSpace(ProcessName) && ProcessName != PlaceholderName(ProcessId);
+
+    /// <summary>显示名称加 PID，用于需要明确指出是哪个进程的文案，例如 "chrome.exe (PID 8120)"。</summary>
+    /// <param name="note">附在 PID 之后的补充说明。</param>
+    public string DisplayNameWithId(string? note = null) => WithId(DisplayName, note);
+
+    /// <summary>进程名加 PID；服务的显示名称是服务名，需要指明宿主进程时用它。</summary>
+    public string ProcessNameWithId() => WithId(ProcessName, note: null);
+
+    private string WithId(string name, string? note)
+    {
+        string id = PlaceholderName(ProcessId);
+        if (string.IsNullOrWhiteSpace(name) || name == id)
+        {
+            // 名称本身就是 PID 代称，不再重复一遍
+            return note is null ? id : $"{id} ({note})";
+        }
+
+        return note is null ? $"{name} ({id})" : $"{name} ({id}，{note})";
     }
 
     public string CategoryLabel => Category.ToLabel();

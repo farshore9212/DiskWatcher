@@ -102,8 +102,8 @@ public sealed partial class ProcessActionsViewModel(
         }
 
         string prompt = target.Category == ProcessCategory.WindowsService
-            ? $"将强行终止 {target.ProcessName} (PID {target.ProcessId})，它承载着服务“{target.DisplayName}”。\n建议优先使用“停止服务”。"
-            : $"将终止 {target.DisplayName} (PID {target.ProcessId})，其中未保存的数据可能会丢失。";
+            ? $"将强行终止 {target.Identity.ProcessNameWithId()}，它承载着服务“{target.DisplayName}”。\n建议优先使用“停止服务”。"
+            : $"将终止 {target.Identity.DisplayNameWithId()}，其中未保存的数据可能会丢失。";
 
         // 确认框打开期间该行仍会刷新，必须终止用户确认时看到的那个进程
         var identity = target.Identity;

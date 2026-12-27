@@ -92,7 +92,7 @@ public sealed class WindowsProcessActionService : IProcessActionService
 
         if (identity.IsSharedServiceHost)
         {
-            return Refuse(SharedHostMessage(identity.DisplayName, identity.ProcessId, identity.SharedHostServices));
+            return Refuse(SharedHostMessage(identity, identity.SharedHostServices));
         }
 
         if (!identity.CanBeTerminated)
@@ -122,7 +122,7 @@ public sealed class WindowsProcessActionService : IProcessActionService
             return Fail(identity, Marshal.GetLastWin32Error());
         }
 
-        string message = $"已终止进程 {identity.ProcessName} (PID {identity.ProcessId})。";
+        string message = $"已终止进程 {identity.ProcessNameWithId()}。";
         _diagnostics?.Log(DiagnosticSeverity.Info, "Actions", message);
         return new ActionResult(true, message);
     }
@@ -181,7 +181,7 @@ public sealed class WindowsProcessActionService : IProcessActionService
         _serviceCatalog.Refresh();
         var hostedServices = _serviceCatalog.GetHostedServices(identity.ProcessId);
         return hostedServices.Count > 1
-            ? SharedHostMessage(identity.DisplayName, identity.ProcessId, string.Join(", ", hostedServices.Select(static service => service.ServiceName)))
+            ? SharedHostMessage(identity, string.Join(", ", hostedServices.Select(static service => service.ServiceName)))
             : null;
     }
 
@@ -212,10 +212,10 @@ public sealed class WindowsProcessActionService : IProcessActionService
     }
 
     private static string CriticalProcessMessage(ProcessIdentity identity) =>
-        $"已阻止终止关键系统进程 {identity.DisplayName} (PID {identity.ProcessId})，以防系统崩溃或蓝屏。";
+        $"已阻止终止关键系统进程 {identity.DisplayNameWithId()}，以防系统崩溃或蓝屏。";
 
-    private static string SharedHostMessage(string displayName, int processId, string? services) =>
-        $"已阻止终止 {displayName} (PID {processId})：该进程同时承载多个 Windows 服务（{services}），终止会连带停掉它们。请改用“停止服务”。";
+    private static string SharedHostMessage(ProcessIdentity identity, string? services) =>
+        $"已阻止终止 {identity.DisplayNameWithId()}：该进程同时承载多个 Windows 服务（{services}），终止会连带停掉它们。请改用“停止服务”。";
 
     private ActionResult Refuse(string message)
     {
@@ -225,7 +225,7 @@ public sealed class WindowsProcessActionService : IProcessActionService
 
     private ActionResult Fail(ProcessIdentity identity, int win32Error)
     {
-        string message = $"终止进程 {identity.ProcessName} (PID {identity.ProcessId}) 失败：{new Win32Exception(win32Error).Message}";
+        string message = $"终止进程 {identity.ProcessNameWithId()} 失败：{new Win32Exception(win32Error).Message}";
         _diagnostics?.Log(DiagnosticSeverity.Error, "Actions", message);
         return new ActionResult(false, message);
     }

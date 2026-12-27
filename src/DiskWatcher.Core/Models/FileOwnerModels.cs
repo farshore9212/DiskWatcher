@@ -45,7 +45,5 @@ public readonly record struct FileOwnerHint(ProcessIdentity Owner, FileAccessRol
 
     /// <summary>生成界面文案；写入时若只见过该进程读取文件，会明确标注，避免被理解为写入方。</summary>
     public string Format(IoOperation operation) =>
-        operation == IoOperation.Write && Role == FileAccessRole.Reader
-            ? $"{Owner.DisplayName} (PID {Owner.ProcessId}，仅见读取)"
-            : $"{Owner.DisplayName} (PID {Owner.ProcessId})";
+        Owner.DisplayNameWithId(operation == IoOperation.Write && Role == FileAccessRole.Reader ? "仅见读取" : null);
 }

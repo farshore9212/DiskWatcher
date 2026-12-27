@@ -4,18 +4,17 @@
 
 ## 目标与进度
 
-没有进行中的任务。工作分支：`claude/blissful-lamport-drwkay`。
+“每秒次数”的千位分隔与 PID 重复显示已改好，在 Linux 上的单元测试和 Wine 预览中正常，**还差在真实 Windows 上确认**。工作分支：`claude/blissful-lamport-drwkay`。
 
 ## 已知问题
 
-按影响从大到小排列，都还没有动手：
+还没有动手：
 
-1. **后台线程的异常没有兜底记录，崩溃后磁盘上没有日志**：`App.xaml.cs` 只处理了界面线程的异常。日志的存放位置受 [AGENTS.md](../AGENTS.md) 的写文件规则限制，可考虑 Windows 事件日志。
-2. **千位分隔不一致**：“累计”次数有分隔符，“每秒次数”没有（`ByteRateFormatter.FormatIops`）。
-3. **PID 重复显示**：查不到名称的进程以“PID 123”为名，后面再附上 PID，成了“PID 123 (PID 123)”（`FileOwnerModels.cs`、`ProcessActionsViewModel.cs`）。
+- **后台线程的异常没有兜底记录，崩溃后磁盘上没有日志**：`App.xaml.cs` 只处理了界面线程的异常。日志的存放位置受 [AGENTS.md](../AGENTS.md) 的写文件规则限制，可考虑 Windows 事件日志。
 
 ## 尚未验证
 
+- “每秒次数”在真实 Windows 的字体下，数字很大（六位数）时能否在最小窗口完整显示；Wine 预览中正常。
 - 高对比度主题：`ThemePalette` 此时不覆盖次要文字颜色，应沿用系统颜色，但没有实际看过。
 - 框架依赖版（`-FrameworkDependent`）能正常打包，但没有实际运行过。
 - 热插拔只用虚拟硬盘测过，没有试过真实 U 盘。
@@ -27,4 +26,4 @@
 
 ## 下一步
 
-由用户决定先处理哪个已知问题。
+征得用户同意后运行 Windows 测试（实测步骤选 `visual`）；之后由用户决定是否处理上面的已知问题、是否发布新版本（v1.3.0 之后的修复都还没有发布）。

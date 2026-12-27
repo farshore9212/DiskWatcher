@@ -94,7 +94,7 @@
 
                 <TextBlock Text="进程" Style="{StaticResource FieldName}" />
                 <TextBlock Grid.Column="1" Grid.ColumnSpan="2" Margin="0,7">
-                    <Run Text="{Binding ProcessName, Mode=OneWay}" />
+                    <Run Text="{Binding ProcessNameLabel, Mode=OneWay}" />
                     <Run Text="  PID" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                     <Run Text="{Binding ProcessId, Mode=OneWay}" />
                 </TextBlock>

@@ -18,6 +18,7 @@ public sealed partial class ProcessRowViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(DisplayName))]
     [NotifyPropertyChangedFor(nameof(ProcessName))]
+    [NotifyPropertyChangedFor(nameof(ProcessNameLabel))]
     [NotifyPropertyChangedFor(nameof(Category))]
     [NotifyPropertyChangedFor(nameof(CategoryLabel))]
     [NotifyPropertyChangedFor(nameof(ServiceName))]
@@ -85,6 +86,10 @@ public sealed partial class ProcessRowViewModel : ObservableObject
     public int ProcessId => Identity.ProcessId;
     public string DisplayName => Identity.DisplayName;
     public string ProcessName => Identity.ProcessName;
+
+    /// <summary>与 PID 并排显示的进程名；查不到时不用 PID 代称，否则同一个 PID 会出现两次。</summary>
+    public string ProcessNameLabel => Identity.HasKnownName ? ProcessName : "名称未知";
+
     public ProcessCategory Category => Identity.Category;
     public string CategoryLabel => Identity.CategoryLabel;
     public string? ServiceName => Identity.ServiceName;

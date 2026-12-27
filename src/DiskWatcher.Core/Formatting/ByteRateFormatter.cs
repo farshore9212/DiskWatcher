@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace DiskWatcher.Core.Formatting;
 
 /// <summary>
@@ -48,7 +50,8 @@ public static class ByteRateFormatter
             return "0";
         }
 
-        return iops >= 100 ? $"{iops:0}" : $"{iops:0.0}";
+        // 与“累计”次数一样带千位分隔
+        return iops >= 100 ? iops.ToString("N0", CultureInfo.InvariantCulture) : $"{iops:0.0}";
     }
 
     public static string FormatLatency(double latencyMs)

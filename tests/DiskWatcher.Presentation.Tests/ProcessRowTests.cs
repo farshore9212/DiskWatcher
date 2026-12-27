@@ -46,6 +46,13 @@ public sealed class ProcessRowTests
     }
 
     [Fact]
+    public void UnknownProcessName_IsNotReplacedByAnotherProcessId()
+    {
+        Assert.Equal("app.exe", new ProcessRowViewModel(Summarize(App)).ProcessNameLabel);
+        Assert.Equal("名称未知", new ProcessRowViewModel(Summarize(App with { ProcessName = "PID 100" })).ProcessNameLabel);
+    }
+
+    [Fact]
     public void UnchangedValues_RaiseNoNotifications()
     {
         var summary = Summarize(App, @"C:\a.txt");
