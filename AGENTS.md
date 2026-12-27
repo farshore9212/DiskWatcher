@@ -23,7 +23,7 @@ bash /tmp/dotnet-install.sh --jsonfile global.json --install-dir ~/.dotnet && ex
 - **停止或重启服务前必须先列出受影响的依赖服务，由用户确认**：它们会被一并停掉。查不到依赖关系，或不能确定是哪个服务时，不得操作。
 - **用户明确过：以下操作须先征得用户同意。**
   - 推送 `main`。
-  - 推送 `v*` 标签：会立即构建并发布到 GitHub Releases。发布前先把 `Directory.Build.props` 和 `src/DiskWatcher.App/app.manifest` 的版本号一起改掉，没有检查会发现两者不一致。Claude 云端环境推送标签会被拒绝（403），不要反复尝试，请用户自己推送。
+  - 推送 `v*` 标签：会立即构建并发布到 GitHub Releases。发布前先把 `Directory.Build.props` 和 `src/DiskWatcher.App/app.manifest` 的版本号一起改掉，没有检查会发现两者不一致。再运行 `dotnet restore DiskWatcher.slnx --force-evaluate`，把更新后的 `packages.lock.json` 一并提交，否则 CI 还原会失败。Claude 云端环境推送标签会被拒绝（403），不要反复尝试，请用户自己推送。
   - 触发 Windows 实测：2026-12-26 GitHub 曾以付款失败或达到支出上限为由停用 Actions，停用期间连发布也做不了。
 - **用户明确过：界面要简约、优雅、流畅、交互人性化。**
 

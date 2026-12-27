@@ -4,7 +4,7 @@
 
 ## 目标与进度
 
-没有进行中的任务。v1.3.0 之后的修复都已通过 Windows 上的全部测试，还没有发布。工作分支：`claude/blissful-lamport-drwkay`。
+准备发布 v1.3.1：版本号已改好，v1.3.0 之后的修复都已通过 Windows 上的全部测试。工作分支：`claude/blissful-lamport-drwkay`。
 
 ## 已知问题
 
@@ -25,4 +25,5 @@
 
 ## 下一步
 
-由用户决定是否把工作分支推送到 `main`（用 `git log origin/main..HEAD` 查看还差哪些提交）、是否发布新版本。
+1. 征得用户同意后，把工作分支推送到 `main`，等流水线通过。
+2. 由用户推送 `v1.3.1` 标签，随后核对 Releases 页面已生成新版本。标签是否已推送用 `git ls-remote --tags origin` 查看；已推送则本节作废。
