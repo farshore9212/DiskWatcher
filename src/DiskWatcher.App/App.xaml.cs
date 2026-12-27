@@ -21,6 +21,7 @@ public sealed partial class App : Application, IDisposable
     private readonly UnexpectedErrorLog _errorLog;
     private readonly HashSet<string> _reportedErrors = [];
     private SingleInstanceGuard? _instanceGuard;
+    private EtwDiskIoMonitor? _ioMonitor;
     private MainViewModel? _mainViewModel;
     private bool _isErrorDialogOpen;
 
@@ -30,7 +31,7 @@ public sealed partial class App : Application, IDisposable
     {
         base.OnStartup(e);
         DispatcherUnhandledException += OnDispatcherUnhandledException;
-        BackgroundErrorHandler.Attach(_errorLog);
+        BackgroundErrorHandler.Attach(_errorLog, () => _ioMonitor?.StopBeforeCrash());
 
         _instanceGuard = SingleInstanceGuard.TryAcquire();
         if (_instanceGuard is null)
@@ -53,11 +54,11 @@ public sealed partial class App : Application, IDisposable
         _diagnostics.Info("App", $"DiskWatcher 启动（PID={Environment.ProcessId}，.NET {Environment.Version}）。");
 
         var topologyProvider = new WindowsDiskTopologyProvider(_diagnostics);
-        var ioMonitor = new EtwDiskIoMonitor(_diagnostics);
+        _ioMonitor = new EtwDiskIoMonitor(_diagnostics);
         var serviceCatalog = new WindowsServiceCatalog(_diagnostics);
         var metadataResolver = new WindowsProcessMetadataResolver(serviceCatalog, _diagnostics);
         var actionService = new WindowsProcessActionService(serviceCatalog, _diagnostics);
-        var engine = new DiskMonitorEngine(ioMonitor, metadataResolver, diagnostics: _diagnostics);
+        var engine = new DiskMonitorEngine(_ioMonitor, metadataResolver, diagnostics: _diagnostics);
 
         _mainViewModel = new MainViewModel(topologyProvider, engine, actionService, _diagnostics, new DispatcherUiScheduler(Dispatcher));
 

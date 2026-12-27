@@ -25,6 +25,7 @@ public sealed class EtwDiskIoMonitor : IDiskIoMonitor
 
     private volatile KernelTraceSession? _session;
     private volatile IoEventSource _activeSource = IoEventSource.PhysicalDisk;
+    private volatile bool _crashing;
     private long _eventsLostInEndedSessions;
 
     public bool IsRunning => _session is not null;
@@ -57,6 +58,11 @@ public sealed class EtwDiskIoMonitor : IDiskIoMonitor
     {
         lock (_lifecycleLock)
         {
+            if (_crashing)
+            {
+                return;
+            }
+
             if (_session is not null)
             {
                 if (_activeSource == source)
@@ -113,6 +119,21 @@ public sealed class EtwDiskIoMonitor : IDiskIoMonitor
 
     public void Dispose() => Stop();
 
+    /// <summary>
+    /// 程序即将因异常终止时调用：不停止会话的话，它会在进程消失后继续占用系统资源。
+    /// 出错的线程可能正持有任意锁，因此不加锁、不等待泵线程，也不释放资源，只让系统停掉会话。
+    /// </summary>
+    public void StopBeforeCrash()
+    {
+        _crashing = true;
+        if (_session is { } session)
+        {
+            // 抢先收尾，泵线程就不会上报“监控被中断”，否则界面会自动把会话重新建起来
+            session.TryBeginEnd();
+            StopSessionByName();
+        }
+    }
+
     private void StopLocked()
     {
         if (_session is not { } session)
@@ -164,18 +185,25 @@ public sealed class EtwDiskIoMonitor : IDiskIoMonitor
 
     private void CleanupStaleSession()
     {
+        if (StopSessionByName())
+        {
+            _diagnostics?.Log(DiagnosticSeverity.Info, "ETW", $"已清理历史遗留的 ETW 会话：{SessionName}。");
+        }
+    }
+
+    /// <returns>存在同名会话并已要求系统停止时为 true。</returns>
+    private bool StopSessionByName()
+    {
         try
         {
             using var existing = TraceEventSession.GetActiveSession(SessionName);
-            if (existing is not null)
-            {
-                existing.Stop(noThrow: true);
-                _diagnostics?.Log(DiagnosticSeverity.Info, "ETW", $"已清理历史遗留的 ETW 会话：{SessionName}。");
-            }
+            existing?.Stop(noThrow: true);
+            return existing is not null;
         }
         catch (Exception ex)
         {
-            _diagnostics?.Log(DiagnosticSeverity.Warning, "ETW", $"检查历史遗留会话失败：{ex.Message}");
+            _diagnostics?.Log(DiagnosticSeverity.Warning, "ETW", $"按名称停止 ETW 会话失败：{ex.Message}");
+            return false;
         }
     }
 }

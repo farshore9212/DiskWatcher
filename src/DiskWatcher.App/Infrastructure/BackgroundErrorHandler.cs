@@ -8,7 +8,8 @@ internal static class BackgroundErrorHandler
 {
     private static int _isCrashing;
 
-    public static void Attach(UnexpectedErrorLog errorLog)
+    /// <param name="releaseSystemResources">程序终止前释放系统不会自动回收的资源；在出错的线程上调用，不能等待其他线程。</param>
+    public static void Attach(UnexpectedErrorLog errorLog, Action releaseSystemResources)
     {
         // 任务被回收时才触发，因此记录时间可能比出错时间晚；程序照常运行
         TaskScheduler.UnobservedTaskException += (_, e) =>
@@ -23,18 +24,19 @@ internal static class BackgroundErrorHandler
         {
             if (e.ExceptionObject is Exception exception)
             {
-                OnCrashing(errorLog, exception);
+                OnCrashing(errorLog, releaseSystemResources, exception);
             }
         };
     }
 
     /// <summary>
     /// 本方法返回后程序就会终止。.NET 运行时随后也会写一条事件日志，但用户可能不关提示框就结束进程，
-    /// 那样它就写不成了，因此先自行记录再弹窗。
+    /// 那样它就写不成了，因此记录与清理都在弹窗之前完成。
     /// </summary>
-    private static void OnCrashing(UnexpectedErrorLog errorLog, Exception exception)
+    private static void OnCrashing(UnexpectedErrorLog errorLog, Action releaseSystemResources, Exception exception)
     {
         errorLog.Record("App", "后台线程异常，程序终止", exception);
+        releaseSystemResources();
         if (Interlocked.Exchange(ref _isCrashing, 1) == 0)
         {
             MessageBox.Show(

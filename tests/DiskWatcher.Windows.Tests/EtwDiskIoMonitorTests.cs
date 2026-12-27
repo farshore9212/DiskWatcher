@@ -159,6 +159,35 @@ public sealed class EtwDiskIoMonitorTests : IDisposable
     }
 
     [ElevatedFact]
+    public void StopBeforeCrash_RemovesTheSession_AndKeepsItFromBeingRestarted()
+    {
+        int interruptions = 0;
+        _monitor.MonitorStoppedUnexpectedly += _ => Interlocked.Increment(ref interruptions);
+        Start(IoEventSource.PhysicalDisk);
+        Assert.Contains(EtwDiskIoMonitor.SessionName, TraceEventSession.GetActiveSessionNames());
+
+        _monitor.StopBeforeCrash();
+        WaitUntil(() => !TraceEventSession.GetActiveSessionNames().Contains(EtwDiskIoMonitor.SessionName), "会话已停止");
+
+        // 留出泵线程退出的时间：它若上报中断，界面就会自动恢复监控
+        Thread.Sleep(1000);
+        _monitor.Start(IoEventSource.LogicalFile);
+        Assert.DoesNotContain(EtwDiskIoMonitor.SessionName, TraceEventSession.GetActiveSessionNames());
+        Assert.Equal(0, interruptions);
+        Assert.Empty(_errors);
+    }
+
+    [ElevatedFact]
+    public void StopBeforeCrash_LeavesSessionsOfOtherInstancesAlone()
+    {
+        Start(IoEventSource.PhysicalDisk);
+
+        new EtwDiskIoMonitor().StopBeforeCrash();
+
+        Assert.Contains(EtwDiskIoMonitor.SessionName, TraceEventSession.GetActiveSessionNames());
+    }
+
+    [ElevatedFact]
     public void DeliberateStop_IsNotReportedAsUnexpected()
     {
         bool reported = false;
