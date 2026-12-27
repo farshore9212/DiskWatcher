@@ -65,4 +65,4 @@ Windows 只向管理员提供全系统的磁盘读写事件，查看其他用户
 
 ## 开发
 
-构建方法、技术原理、项目结构与测试说明见 [docs/development.md](docs/development.md)。
+构建方法与设计说明见 [docs/development.md](docs/development.md)。使用 AI Agent 开发时，规则见 [AGENTS.md](AGENTS.md)。
