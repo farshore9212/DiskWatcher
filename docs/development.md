@@ -1,10 +1,10 @@
 # 开发说明
 
-面向使用者的介绍见 [README](../README.md)；命令、分层与必须遵守的规则见 [AGENTS.md](../AGENTS.md)；在真实 Windows 上测试见 [windows-testing.md](windows-testing.md)。
+面向使用者的介绍见 [README](../README.md)；命令、SDK 版本与必须遵守的规则见 [AGENTS.md](../AGENTS.md)；在真实 Windows 上测试见 [windows-testing.md](windows-testing.md)。
 
 ## 构建
 
-需要 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) 10.0.405 或同系列（10.0.4xx）的更高版本，具体要求见 `global.json`。在 Windows 上：
+在 Windows 上（SDK 可从[微软网站](https://dotnet.microsoft.com/download/dotnet/10.0)下载）：
 
 ```powershell
 # 运行测试并发布自包含版到 dist/win-x64
@@ -17,7 +17,7 @@
 .\scripts\smoke-test.ps1
 ```
 
-推送到 `main` 或创建 PR 时，流水线会编译、测试、检查格式、打包并做启动冒烟测试；推送 `v*` 标签会自动发布到 GitHub Releases。
+推送到 `main` 或创建 PR 时，流水线会编译、测试、检查格式、打包并做启动冒烟测试。
 
 依赖版本集中在 `Directory.Packages.props`。修改后请一并提交重新生成的 `packages.lock.json`，否则 CI 会拒绝还原。
 
@@ -50,5 +50,5 @@
 
 ### 进程与服务操作
 
-- 终止进程前用同一个进程句柄核对启动时间与进程名，防止 PID 复用后误杀。
-- 停止或重启服务前，先列出受影响的依赖服务；重启后按顺序恢复，中途失败时回滚。
+- 核对与终止使用同一个进程句柄：句柄存续期间 PID 不会被复用，通过核对的就是最终被终止的进程。
+- 停止或重启服务时，先停依赖它的服务。中途停不掉就恢复已停的服务；重启成功后按相反顺序恢复它们，恢复不了的提示用户手动启动。

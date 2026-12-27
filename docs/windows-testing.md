@@ -1,6 +1,6 @@
 # 在真实 Windows 上测试
 
-没有 Windows 电脑时，用 GitHub Actions 手动触发 `build-windows.yml`。它测试的是**已推送**的分支。私有仓库的 Actions 额度有限，触发前先征得用户同意，并只选需要的步骤。
+没有 Windows 电脑时，用 GitHub Actions 手动触发 `build-windows.yml`。它测试的是**已推送**的分支。触发前先征得用户同意（原因见 [AGENTS.md](../AGENTS.md)），并只选需要的步骤。
 
 不要为了截图往流水线里加临时提交，实测脚本已经会截图。
 
