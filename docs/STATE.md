@@ -4,7 +4,7 @@
 
 ## 目标与进度
 
-后台线程与后台任务的异常已改为写入 Windows 事件日志（已通过 Windows 上的全部测试），崩溃时会弹窗说明；崩溃前停止 ETW 会话已写好，**还差在真实 Windows 上运行测试**。两者都尚未并入 `main`。工作分支：`claude/blissful-lamport-drwkay`。
+没有进行中的任务。v1.3.0 之后的修复都已通过 Windows 上的全部测试，还没有发布。工作分支：`claude/blissful-lamport-drwkay`。
 
 ## 已知问题
 
@@ -25,4 +25,4 @@
 
 ## 下一步
 
-征得用户同意后运行 Windows 测试（不需要实测步骤）；之后由用户决定是否推送到 `main`、是否发布新版本（v1.3.0 之后的修复都还没有发布）。
+由用户决定是否把工作分支推送到 `main`（用 `git log origin/main..HEAD` 查看还差哪些提交）、是否发布新版本。
