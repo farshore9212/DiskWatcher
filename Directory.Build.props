@@ -4,7 +4,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
-    <Version>1.3.1</Version>
+    <Version>1.4.0</Version>
     <Authors>DiskWatcher</Authors>
     <Product>DiskWatcher</Product>
     <Description>Windows 硬盘实时读写监控应用（基于 ETW 内核磁盘/文件追踪与服务标签解析）</Description>

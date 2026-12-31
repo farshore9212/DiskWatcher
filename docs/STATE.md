@@ -4,7 +4,7 @@
 
 ## 目标与进度
 
-在 `v1.3.1`（`9866629`）基础上完成两轮专家级审计、加固与真机 Windows 实测（Run `52931469495` + Run `52944433914`），并已按用户批准合入 `main`。工作分支：`antigravity/v1.3.1-expert-audit`（已同步至 `main`）。
+已发布 **`v1.4.0`**（在 `v1.3.1` 基础上完成两轮专家级审计、加固与真机 Windows 实测：Run `52931469495` + Run `52944433914` + `main` 流水线 `52945882494`）。版本号已同步更新至 `1.4.0` / `1.4.0.0` 并重算锁文件。
 
 - **Pass 1**：安全加固（`DefaultDllImportSearchPaths(System32)`、CSV 公式注入中和、本地路径校验）、跨盘卷 / 虚拟卷（RAMDisk/VHDX）归属与侧栏展示、单调时钟与 NTP/休眠抗跳变、ETW 热路径与 Fast I/O / 伪设备过滤、`UNICODE_STRING` 边界检查、WOW64 服务标签读取、进程详情弹窗与无盘符/未知 PID 处理、7 尺寸重绘 Fluent 图标与 128×128 Logo、Win32 ABI 布局回归测试。
 - **Pass 2（基于双专家挑刺报告全量落地）**：
@@ -30,5 +30,4 @@
 
 ## 下一步
 
-1. 等待 `main` 分支流水线通过。
-2. 如需发布新版本（例如 `v1.4.0`），征得用户同意后同步更新 `Directory.Build.props` 与 `src/DiskWatcher.App/app.manifest` 版本号、运行 `dotnet restore DiskWatcher.slnx --force-evaluate` 提交更新后的 `packages.lock.json`，再由用户推送对应 `v*` 标签。
+无未完成事项；等待新的需求或实机反馈。
