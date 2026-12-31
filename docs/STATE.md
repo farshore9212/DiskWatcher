@@ -14,9 +14,10 @@
   - `format`（ubuntu-latest）：通过；
   - `build`（windows-latest）：**326 / 326 全部测试通过（0 跳过、0 失败）**，包含 Core 183 + Presentation 83 + Windows 60（含全部 16 项 `[ElevatedFact]` 提权集成测试）；单文件自包含 `DiskWatcher.exe` 60.23 MB；5 项冒烟测试全部通过；
   - `benchmark=all`（windows-latest）：启动中位 1.09s；轻负载 CPU 11.2% / 最小化 1.7% / 后台托盘 0.5%；硬盘高负载准确度 **100.15%**（0 丢事件，p99=0.3ms）；文件模式高负载 559,806 IOPS 准确度 **100.20%**（0 丢事件）；无障碍 51 控件 / 0 未命名 / 0 内部类型名 / 5 秒刷新焦点保持；13 张真机截图目检通过（浅/深色、1060px 窄宽 `DockPanel` 无重叠、新版 Logo 与图标、`MoreButton` 右对齐、VHD 热插拔 0.8s/1.2s、1h 历史曲线悬停提示、中断自动恢复 0.6s）；持续负载 11,680 文件 / 292 进程零内存/句柄/GDI/线程泄漏。
-- **基于真机日志与截图额外补修两项（已随新提交推送至 `antigravity/v1.3.1-expert-audit`，Linux 310 测试 + format 通过）**：
-  1. `IoMetricsAggregator` 增加 `_snapshotWaiting` 轻让出提示，避免 56 万 IOPS 极限文件模式突发下 `_sync` 锁饥饿偶发拖慢 1Hz UI 快照；
-  2. `GridKeyboardFocus.Release()` + `MainWindow.UpdateDetailPanel(null)`：按 `Esc` 或点击收起明细清除选中后立即释放旧行焦点追踪并滚回表首，避免后续刷新把视口拉回未选中旧行而将首行最忙进程藏到列头后方。
+- **Windows 增量复测已通过（Run `52944433914`，`3ab328e`，`heavy-logical,accessibility,visual`）**：
+  - `format`（34s）通过；`build`（1m38s）**326 / 326 全部测试通过（0 跳过）** + 5/5 冒烟通过；
+  - `heavy-logical`（572,584 IOPS）：`_snapshotWaiting` 让出补修生效，UI 响应从最大 `5000.7 ms` 降至 **p50 0.1 / p95 0.2 / p99 13.9 / 最大 30.4 ms**（`ETW EventsLost = 0`，冷启动 Tier-0 JIT 下内部队列丢弃如实计数）；
+  - `accessibility` + `visual`：5 秒刷新焦点保持通过，`F1` 通过；`Esc` 释放焦点追踪并滚回表首生效，`light.jpg` / `dark.jpg` 首行准确显示最忙的 `loadgen.exe`，`light-detail.jpg` 成功展开 `loadgen.exe 读写的文件` 明细面板；浅/深色对比度均为 **132 / 0 低于 4.5:1**。
 
 ## 已知问题
 
@@ -24,7 +25,6 @@
 
 ## 尚未验证
 
-- 上述 `4a29c82` 之后的 2 项真机补修尚未在 Windows 复测（可按需单跑 `heavy-logical,accessibility,visual` 复核）。
 - 真实物理硬件特定场景（CI 虚拟机无对应硬件）：真实停转休眠机械盘（含 BitLocker 锁定卷）、L 形/混合 DPI 多显示器拖动与恢复、真实 U 盘、系统高对比度主题、后台线程真实崩溃全流程与 `-FrameworkDependent` 打包实跑。
 
 ## 行不通的办法
@@ -35,5 +35,5 @@
 
 ## 下一步
 
-1. 征得用户同意后，决定是否再触发一次轻量的 `build-windows.yml`（`inputs[benchmark]=heavy-logical,accessibility,visual`）复核两项真机补修，或直接合并推送 `main`。
-2. 合并 `main` 后由用户按需改版本号并推送新版本标签。
+1. 征得用户同意后，将 `antigravity/v1.3.1-expert-audit` 合并并推送到 `main`。
+2. 合并 `main` 后由用户按需改版本号（同步 `Directory.Build.props` 与 `app.manifest` 并更新 `packages.lock.json`）后推送新版本标签发布。
