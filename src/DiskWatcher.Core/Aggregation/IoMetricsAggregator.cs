@@ -32,6 +32,7 @@ public sealed class IoMetricsAggregator
     private long _sessionCumulativeReadBytes;
     private long _sessionCumulativeWriteBytes;
     private long _totalCapturedEvents;
+    private int _snapshotWaiting;
 
     public IoMetricsAggregator(
         int maxHistoryPoints = 300,
@@ -58,6 +59,11 @@ public sealed class IoMetricsAggregator
         if (bytes <= 0)
         {
             return;
+        }
+
+        if (Volatile.Read(ref _snapshotWaiting) > 0)
+        {
+            Thread.Sleep(0);
         }
 
         lock (_sync)
@@ -103,6 +109,11 @@ public sealed class IoMetricsAggregator
         FileOwnerHint? ownerHint = null)
     {
         ArgumentNullException.ThrowIfNull(identity);
+
+        if (Volatile.Read(ref _snapshotWaiting) > 0)
+        {
+            Thread.Sleep(0);
+        }
 
         long bytes = Math.Max(0, ioEvent.TransferSizeBytes);
         lock (_sync)
@@ -160,53 +171,61 @@ public sealed class IoMetricsAggregator
     /// </summary>
     public MetricsSnapshot TakeSnapshot(DateTimeOffset nowUtc, long etwEventsLost = 0, long queueDroppedEvents = 0)
     {
-        lock (_sync)
+        Interlocked.Increment(ref _snapshotWaiting);
+        try
         {
-            double elapsedSeconds = ComputeElapsedSecondsLocked(nowUtc);
-
-            int activeProcessCount = 0;
-            var point = new ThroughputPoint(nowUtc, 0, 0, 0, 0);
-            var summaries = new List<ProcessActivitySummary>(_processes.Count);
-            foreach (var (key, process) in _processes)
+            lock (_sync)
             {
-                var rates = process.Window.Advance(elapsedSeconds);
-                activeProcessCount += rates.IsActive ? 1 : 0;
-                point = new ThroughputPoint(
-                    nowUtc,
-                    point.ReadBytesPerSec + rates.ReadBytesPerSec,
-                    point.WriteBytesPerSec + rates.WriteBytesPerSec,
-                    point.ReadIops + rates.ReadIops,
-                    point.WriteIops + rates.WriteIops);
-                summaries.Add(process.CreateSummary(key, rates));
+                double elapsedSeconds = ComputeElapsedSecondsLocked(nowUtc);
+
+                int activeProcessCount = 0;
+                var point = new ThroughputPoint(nowUtc, 0, 0, 0, 0);
+                var summaries = new List<ProcessActivitySummary>(_processes.Count);
+                foreach (var (key, process) in _processes)
+                {
+                    var rates = process.Window.Advance(elapsedSeconds);
+                    activeProcessCount += rates.IsActive ? 1 : 0;
+                    point = new ThroughputPoint(
+                        nowUtc,
+                        point.ReadBytesPerSec + rates.ReadBytesPerSec,
+                        point.WriteBytesPerSec + rates.WriteBytesPerSec,
+                        point.ReadIops + rates.ReadIops,
+                        point.WriteIops + rates.WriteIops);
+                    summaries.Add(process.CreateSummary(key, rates));
+                }
+
+                summaries.Sort(CompareByActivity);
+                _history.Append(point, elapsedSeconds, summaries);
+                var (recent, lastHour, lastDay) = _history.TakeSnapshot();
+                var allDisksRates = _allDisksTraffic.Advance(elapsedSeconds);
+
+                return new MetricsSnapshot
+                {
+                    TimestampUtc = nowUtc,
+                    TotalReadBytesPerSec = point.ReadBytesPerSec,
+                    TotalWriteBytesPerSec = point.WriteBytesPerSec,
+                    TotalReadIops = point.ReadIops,
+                    TotalWriteIops = point.WriteIops,
+                    SessionCumulativeReadBytes = _sessionCumulativeReadBytes,
+                    SessionCumulativeWriteBytes = _sessionCumulativeWriteBytes,
+                    ActiveProcessCount = activeProcessCount,
+                    TotalObservedProcessCount = summaries.Count,
+                    TotalCapturedEvents = _totalCapturedEvents,
+                    EtwEventsLost = etwEventsLost,
+                    QueueDroppedEvents = queueDroppedEvents,
+                    Processes = summaries,
+                    History = recent,
+                    LastHour = lastHour,
+                    LastDay = lastDay,
+                    AllDisksBadge = new DiskActivityBadge(allDisksRates.ReadBytesPerSec, allDisksRates.WriteBytesPerSec),
+                    DiskBadges = TakeBadges(_diskTraffic, elapsedSeconds),
+                    VolumeBadges = TakeBadges(_volumeTraffic, elapsedSeconds)
+                };
             }
-
-            summaries.Sort(CompareByActivity);
-            _history.Append(point, elapsedSeconds, summaries);
-            var (recent, lastHour, lastDay) = _history.TakeSnapshot();
-            var allDisksRates = _allDisksTraffic.Advance(elapsedSeconds);
-
-            return new MetricsSnapshot
-            {
-                TimestampUtc = nowUtc,
-                TotalReadBytesPerSec = point.ReadBytesPerSec,
-                TotalWriteBytesPerSec = point.WriteBytesPerSec,
-                TotalReadIops = point.ReadIops,
-                TotalWriteIops = point.WriteIops,
-                SessionCumulativeReadBytes = _sessionCumulativeReadBytes,
-                SessionCumulativeWriteBytes = _sessionCumulativeWriteBytes,
-                ActiveProcessCount = activeProcessCount,
-                TotalObservedProcessCount = summaries.Count,
-                TotalCapturedEvents = _totalCapturedEvents,
-                EtwEventsLost = etwEventsLost,
-                QueueDroppedEvents = queueDroppedEvents,
-                Processes = summaries,
-                History = recent,
-                LastHour = lastHour,
-                LastDay = lastDay,
-                AllDisksBadge = new DiskActivityBadge(allDisksRates.ReadBytesPerSec, allDisksRates.WriteBytesPerSec),
-                DiskBadges = TakeBadges(_diskTraffic, elapsedSeconds),
-                VolumeBadges = TakeBadges(_volumeTraffic, elapsedSeconds)
-            };
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _snapshotWaiting);
         }
     }
 

@@ -36,6 +36,17 @@ internal sealed class GridKeyboardFocus
         }
     }
 
+    /// <summary>主动释放行焦点追踪（如按 Esc 取消选中收起明细时），避免后续刷新继续把视口滚回未选中的旧行。</summary>
+    public void Release()
+    {
+        _item = null;
+        _column = null;
+        if (_grid.IsKeyboardFocusWithin)
+        {
+            Window.GetWindow(_grid)?.Focus();
+        }
+    }
+
     private static DataGridColumn? FirstVisibleColumn(DataGrid grid) =>
         grid.Columns
             .Where(static c => c.Visibility == Visibility.Visible)

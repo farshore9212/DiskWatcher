@@ -26,6 +26,7 @@ public sealed partial class MainWindow : Window, IDisposable
     private readonly DispatcherTimer _hotPlugDebounceTimer;
     private readonly DispatcherTimer _pointerIdleTimer;
     private readonly Dictionary<string, bool> _columnChoices;
+    private readonly GridKeyboardFocus _processesFocus;
 
     // 与列表按比例分配高度，窗口缩小时两者一起收缩，不会有一方被裁掉
     private GridLength _detailHeight = new(1.25, GridUnitType.Star);
@@ -73,10 +74,9 @@ public sealed partial class MainWindow : Window, IDisposable
         _columnChoices = preferences.Columns?.ToDictionary() ?? [];
         _ = new ColumnChooser(ProcessesGrid, _columnChoices);
         _ = new ColumnChooser(LogsGrid, _columnChoices);
-        foreach (var grid in new[] { ProcessesGrid, FilesGrid, LogsGrid })
-        {
-            _ = new GridKeyboardFocus(grid);
-        }
+        _processesFocus = new GridKeyboardFocus(ProcessesGrid);
+        _ = new GridKeyboardFocus(FilesGrid);
+        _ = new GridKeyboardFocus(LogsGrid);
 
         if (MoreButton.ContextMenu is { } moreMenu)
         {
@@ -333,6 +333,11 @@ public sealed partial class MainWindow : Window, IDisposable
             if (wasOpen)
             {
                 _detailHeight = DetailRow.Height;
+                _processesFocus.Release();
+                if (ProcessesGrid.Items.Count > 0)
+                {
+                    ProcessesGrid.ScrollIntoView(ProcessesGrid.Items[0]);
+                }
             }
 
             DetailRow.MinHeight = 0;

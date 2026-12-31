@@ -10,27 +10,22 @@
 - **Pass 2（基于双专家挑刺报告全量落地）**：
   - **内核/ETW/安全**：移除 `ProcessDCStart` 误绑（防止伪造启动时间与拆分 PPL 进程行）；修复 `IoEventPipeline` 队满时在生产者线程内联执行控制动作的竞态（改为单一消费线程严格 FIFO 排干独立有序队列）；修复延迟泵线程误杀新启动 ETW 会话的竞态；修复 Fast I/O 键冲突、单调耗时计算、EOF 0 字节读取保护与成功前不污染关联表；修复 `ThreadServiceTag` 进程先开 + `ClientId.UniqueProcess` 核对 + 动态 `TEB64.WowTebOffset`；删除提权进程内加载第三方 Shell 扩展的 `Shell32Native` COM 调用，统一走 `PathDisplay.IsNavigableFileSystemPath`（仅允许安全本地盘符路径）与 `%SystemRoot%\explorer.exe`；增加 `[ModuleInitializer] SetDllDirectoryW("")` 与 `SingleInstanceGuard` 命名事件抢占抗 DoS；强化休眠机械盘零惊醒链（`GetDevicePowerState` 覆盖 `>= 32` 盘号，跳过 `QuerySize`/`GetDriveTypeW`/`QueryLabels`/`QuerySpace`）；服务依赖停止前全量预检 `CanStop`；进程终止补充 `HasKnownName`、镜像路径比对及实时关键进程名复核；修正跨盘卷在“全部硬盘”徽标中重复累加及 NTP/休眠时 `1h/24h` 历史槽位封存。
   - **Presentation/WPF/UX**：加固 `MainViewModel`/`MonitoringSessionViewModel` 销毁后异步竞态；修复 `ColumnChooser` 键盘 `Shift+F10` 双菜单、定位与 `LogsGrid` 列头焦点可达性；修复 `ProcessesGrid` 首次右键展开明细导致菜单失效、列头误触发 `Enter`/`Delete`、打开右键菜单时“仅活跃”行消失、`Clear()` 后详情弹窗失步；修复 `WindowPlacementKeeper` L 形多屏死区验证、最小化前最大化状态保留与 `OnSourceInitialized` 时序；修复 `BringToFront` 关闭后异常与 `SW_RESTORE`；修复 `MoreButton` 高 DPI 偏移、概览卡片改为 `DockPanel` 消除窄宽重叠与收起裁剪、`ProcessDetailsDialog` 2×2 表格防抖动与服务图标、高对比度曲线底色、`TrayIcon`/`BackgroundMode` 键盘菜单锚点与任务栏恢复兜底、`GridKeyboardFocus`/`ProcessIcon`/`BackgroundErrorHandler`/`ClipboardHelper`/`DiagnosticsDialog`/`ToastView` 边缘问题。
-- **Linux 已验证**：`dotnet build DiskWatcher.slnx -c Release` 0 警告 0 错误（含 `TreatWarningsAsErrors`、`AnalysisLevel=latest-recommended`、`CA1502 <= 15`）；`dotnet test DiskWatcher.slnx -c Release` 通过 **310** 项测试（Core 183 + Presentation 83 + Windows 非提权 44；Windows `[ElevatedFact]` 16 项在 Linux 上跳过）；`dotnet format DiskWatcher.slnx --verify-no-changes` 无差异；`packages.lock.json` 未变动。
+- **Windows 真机实测已通过（Run `52931469495`，`4a29c82`，`build-windows.yml` + `benchmark=all`）**：
+  - `format`（ubuntu-latest）：通过；
+  - `build`（windows-latest）：**326 / 326 全部测试通过（0 跳过、0 失败）**，包含 Core 183 + Presentation 83 + Windows 60（含全部 16 项 `[ElevatedFact]` 提权集成测试）；单文件自包含 `DiskWatcher.exe` 60.23 MB；5 项冒烟测试全部通过；
+  - `benchmark=all`（windows-latest）：启动中位 1.09s；轻负载 CPU 11.2% / 最小化 1.7% / 后台托盘 0.5%；硬盘高负载准确度 **100.15%**（0 丢事件，p99=0.3ms）；文件模式高负载 559,806 IOPS 准确度 **100.20%**（0 丢事件）；无障碍 51 控件 / 0 未命名 / 0 内部类型名 / 5 秒刷新焦点保持；13 张真机截图目检通过（浅/深色、1060px 窄宽 `DockPanel` 无重叠、新版 Logo 与图标、`MoreButton` 右对齐、VHD 热插拔 0.8s/1.2s、1h 历史曲线悬停提示、中断自动恢复 0.6s）；持续负载 11,680 文件 / 292 进程零内存/句柄/GDI/线程泄漏。
+- **基于真机日志与截图额外补修两项（已随新提交推送至 `antigravity/v1.3.1-expert-audit`，Linux 310 测试 + format 通过）**：
+  1. `IoMetricsAggregator` 增加 `_snapshotWaiting` 轻让出提示，避免 56 万 IOPS 极限文件模式突发下 `_sync` 锁饥饿偶发拖慢 1Hz UI 快照；
+  2. `GridKeyboardFocus.Release()` + `MainWindow.UpdateDetailPanel(null)`：按 `Esc` 或点击收起明细清除选中后立即释放旧行焦点追踪并滚回表首，避免后续刷新把视口拉回未选中旧行而将首行最忙进程藏到列头后方。
 
 ## 已知问题
 
-目前没有已知代码缺陷；以下 Windows 运行时行为尚未在真实 Windows 上执行实测。
+目前没有已知代码缺陷。
 
 ## 尚未验证
 
-改动涉及 `DiskWatcher.Windows` 与 `DiskWatcher.App`，以下项需在真实 Windows 10/11（管理员权限）按 [windows-testing.md](windows-testing.md) 实测：
-
-- 全部 16 项 `[ElevatedFact]` Windows 集成测试（`EtwDiskIoMonitorTests`、`ProcessAndServiceTests`、`WindowsErrorLogTests`），特别是逻辑文件模式 Fast I/O 吞吐/延迟、`ProcessStart` 归因、多服务共享 `svchost.exe` 识别与终止拦截。
-- Windows 视觉与交互实测（`visual`、`heavy-disk`、`heavy-logical`、`hotplug`）：
-  - 概览卡片 `DockPanel` 在窄宽（1060px）与收起曲线时的自适应表现；
-  - `ProcessesGrid` 底部行首次右键菜单与明细面板延迟展开、`Shift+F10` 在 `ProcessesGrid`/`LogsGrid` 列头呼出 `ColumnChooser`；
-  - `ProcessDetailsDialog` 高速读写下的 2×2 稳定布局与服务图标、`DiagnosticsDialog` `Ctrl+C` 与“复制全部日志”、`MoreButton` 在 125%/150% DPI 下的对齐；
-  - L 形/异分辨率多显示器及混合 DPI 下 `WindowPlacementKeeper` 的位置恢复与最小化后关闭的最大化状态保留；
-  - 真实停转休眠机械盘（含 `Disk >= 32` 或 BitLocker 锁定卷）扫描零唤醒与唤醒后“休眠中”自动清除；
-  - 资源管理器重启后 `TrayIcon` 恢复与失败回退显示主窗口、键盘菜单键弹出托盘菜单位置；
-  - 真实系统高对比度主题下的 `ChartSurfaceBrush` 与文本对比度；
-  - 新版 `DiskWatcher.ico` 与 `DiskWatcherLogo.png` 在任务栏、标题栏、托盘与“关于”弹窗中的渲染效果。
-- 后台线程真实崩溃全流程与 `-FrameworkDependent` 打包实跑。
+- 上述 `4a29c82` 之后的 2 项真机补修尚未在 Windows 复测（可按需单跑 `heavy-logical,accessibility,visual` 复核）。
+- 真实物理硬件特定场景（CI 虚拟机无对应硬件）：真实停转休眠机械盘（含 BitLocker 锁定卷）、L 形/混合 DPI 多显示器拖动与恢复、真实 U 盘、系统高对比度主题、后台线程真实崩溃全流程与 `-FrameworkDependent` 打包实跑。
 
 ## 行不通的办法
 
@@ -40,5 +35,5 @@
 
 ## 下一步
 
-1. 征得用户同意后，在真实 Windows 环境或手动触发 `windows-verify.yml`（需用户批准后方可触发 Actions）运行集成测试与视觉/负载验收。
-2. Windows 实测通过且征得用户同意后，再合并推送 `main` 并由用户按需发布新版本标签。
+1. 征得用户同意后，决定是否再触发一次轻量的 `build-windows.yml`（`inputs[benchmark]=heavy-logical,accessibility,visual`）复核两项真机补修，或直接合并推送 `main`。
+2. 合并 `main` 后由用户按需改版本号并推送新版本标签。
