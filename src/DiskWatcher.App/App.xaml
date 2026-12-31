@@ -27,6 +27,9 @@
             <conv:VisibilityConverter x:Key="VisibleWhen" />
             <conv:VisibilityConverter x:Key="CollapsedWhen" IsInverted="True" />
             <conv:HasValueConverter x:Key="HasValue" />
+            <conv:IsNotNullConverter x:Key="IsNotNull" />
+            <conv:PidDisplayConverter x:Key="PidDisplay" />
+            <conv:HasRealFilePathConverter x:Key="HasRealFilePath" />
             <conv:ValueEqualsConverter x:Key="ValueEquals" />
         </ResourceDictionary>
     </Application.Resources>

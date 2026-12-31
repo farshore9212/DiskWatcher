@@ -28,12 +28,19 @@ internal sealed class GridKeyboardFocus
     /// <summary>把焦点放到选中行；没有选中行时放到第一行。</summary>
     public static void Enter(DataGrid grid)
     {
-        if ((grid.SelectedItem ?? (grid.Items.Count > 0 ? grid.Items[0] : null)) is { } item)
+        if ((grid.SelectedItem ?? (grid.Items.Count > 0 ? grid.Items[0] : null)) is { } item &&
+            FirstVisibleColumn(grid) is { } column)
         {
             grid.SelectedItem = item;
-            FocusCell(grid, item, grid.ColumnFromDisplayIndex(0));
+            FocusCell(grid, item, column);
         }
     }
+
+    private static DataGridColumn? FirstVisibleColumn(DataGrid grid) =>
+        grid.Columns
+            .Where(static c => c.Visibility == Visibility.Visible)
+            .OrderBy(static c => c.DisplayIndex)
+            .FirstOrDefault();
 
     private static void FocusCell(DataGrid grid, object item, DataGridColumn column)
     {
@@ -72,6 +79,12 @@ internal sealed class GridKeyboardFocus
 
     private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        if (e.Action == NotifyCollectionChangedAction.Reset && _grid.Items.Count == 0)
+        {
+            _item = null;
+            return;
+        }
+
         if (_item is not null && !_isRestoring)
         {
             _isRestoring = true;
@@ -83,7 +96,7 @@ internal sealed class GridKeyboardFocus
     {
         try
         {
-            if (_item is null || _column is null || !_grid.IsVisible || !Application.Current.MainWindow!.IsActive)
+            if (_item is null || !_grid.IsVisible || Window.GetWindow(_grid) is not { IsActive: true })
             {
                 return;
             }
@@ -96,13 +109,26 @@ internal sealed class GridKeyboardFocus
             }
 
             object? target = _grid.Items.Contains(_item) ? _item : _grid.SelectedItem ?? (_grid.Items.Count > 0 ? _grid.Items[0] : null);
-            if (target is null || (Keyboard.FocusedElement as FrameworkElement)?.DataContext == target)
+            if (target is null)
+            {
+                _item = null;
+                return;
+            }
+
+            if ((Keyboard.FocusedElement as FrameworkElement)?.DataContext == target)
             {
                 return;
             }
 
-            FocusCell(_grid, target, _column);
+            var column = _column is { Visibility: Visibility.Visible } ? _column : FirstVisibleColumn(_grid);
+            if (column is null)
+            {
+                return;
+            }
+
+            FocusCell(_grid, target, column);
             _item = target;
+            _column = column;
         }
         finally
         {

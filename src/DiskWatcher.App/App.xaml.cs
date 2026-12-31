@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Threading;
 using DiskWatcher.App.Infrastructure;
 using DiskWatcher.App.Views;
+using DiskWatcher.Core.Aggregation;
 using DiskWatcher.Core.Diagnostics;
 using DiskWatcher.Core.Engine;
 using DiskWatcher.Presentation.ViewModels;
@@ -22,6 +23,7 @@ public sealed partial class App : Application, IDisposable
     private readonly HashSet<string> _reportedErrors = [];
     private SingleInstanceGuard? _instanceGuard;
     private EtwDiskIoMonitor? _ioMonitor;
+    private WindowsProcessMetadataResolver? _metadataResolver;
     private MainViewModel? _mainViewModel;
     private bool _isErrorDialogOpen;
 
@@ -56,9 +58,10 @@ public sealed partial class App : Application, IDisposable
         var topologyProvider = new WindowsDiskTopologyProvider(_diagnostics);
         _ioMonitor = new EtwDiskIoMonitor(_diagnostics);
         var serviceCatalog = new WindowsServiceCatalog(_diagnostics);
-        var metadataResolver = new WindowsProcessMetadataResolver(serviceCatalog, _diagnostics);
+        _metadataResolver = new WindowsProcessMetadataResolver(serviceCatalog, _diagnostics);
         var actionService = new WindowsProcessActionService(serviceCatalog, _diagnostics);
-        var engine = new DiskMonitorEngine(_ioMonitor, metadataResolver, diagnostics: _diagnostics);
+        var aggregator = new IoMetricsAggregator(maxHistoryPoints: 300, smoothingWindowSlots: 2, monotonicClock: TimeProvider.System);
+        var engine = new DiskMonitorEngine(_ioMonitor, _metadataResolver, aggregator: aggregator, diagnostics: _diagnostics);
 
         _mainViewModel = new MainViewModel(topologyProvider, engine, actionService, _diagnostics, new DispatcherUiScheduler(Dispatcher));
 
@@ -114,6 +117,7 @@ public sealed partial class App : Application, IDisposable
     public void Dispose()
     {
         Interlocked.Exchange(ref _mainViewModel, null)?.Dispose();
+        Interlocked.Exchange(ref _metadataResolver, null)?.Dispose();
         Interlocked.Exchange(ref _instanceGuard, null)?.Dispose();
     }
 }

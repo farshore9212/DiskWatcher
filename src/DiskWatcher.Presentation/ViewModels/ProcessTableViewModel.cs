@@ -15,6 +15,7 @@ namespace DiskWatcher.Presentation.ViewModels;
 public sealed partial class ProcessTableViewModel : ObservableObject
 {
     private readonly Dictionary<ProcessKey, ProcessRowViewModel> _rowLookup = new();
+    private readonly HashSet<ProcessRowViewModel> _openDetailsRows = [];
     private IReadOnlyList<ProcessActivitySummary> _lastAllSummaries = [];
 
     public ObservableCollection<ProcessRowViewModel> VisibleProcesses { get; } = [];
@@ -46,6 +47,27 @@ public sealed partial class ProcessTableViewModel : ObservableObject
     /// 避免目标行在点击前的一瞬间被挤走而误点到别的进程。用户主动排序或筛选时仍立即生效。
     /// </summary>
     public bool IsOrderHeld { get; set; }
+
+    private bool _isContextMenuOpen;
+
+    /// <summary>右键菜单打开期间为 true：钉住当前选中行，避免开启“仅活跃”筛选时菜单下方的目标行突然消失。</summary>
+    public bool IsContextMenuOpen
+    {
+        get => _isContextMenuOpen;
+        set
+        {
+            if (_isContextMenuOpen == value)
+            {
+                return;
+            }
+
+            _isContextMenuOpen = value;
+            if (!value)
+            {
+                RebuildVisible(keepOrder: IsOrderHeld);
+            }
+        }
+    }
 
     [ObservableProperty]
     private ProcessSortColumn _sortColumn = ProcessSortColumn.TotalBytesPerSec;
@@ -85,6 +107,27 @@ public sealed partial class ProcessTableViewModel : ObservableObject
     [RelayCommand]
     private void ClearSelection() => SelectedProcess = null;
 
+    public void NotifyDetailsOpened(ProcessRowViewModel row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        row.OpenDetailsCount++;
+        _openDetailsRows.Add(row);
+    }
+
+    public void NotifyDetailsClosed(ProcessRowViewModel row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        if (row.OpenDetailsCount > 0)
+        {
+            row.OpenDetailsCount--;
+        }
+
+        if (row.OpenDetailsCount == 0)
+        {
+            _openDetailsRows.Remove(row);
+        }
+    }
+
     public void ApplyColumnSort(string? sortMemberPath, bool descending)
     {
         SortColumn = ProcessSummarySorter.ParseColumnName(sortMemberPath);
@@ -97,7 +140,8 @@ public sealed partial class ProcessTableViewModel : ObservableObject
         _lastAllSummaries = summaries;
 
         PruneStaleRows();
-        RebuildVisible(keepOrder: IsOrderHeld);
+        var updatedVisibleKeys = RebuildVisible(keepOrder: IsOrderHeld);
+        SyncOpenDetailsRows(summaries, updatedVisibleKeys);
     }
 
     public IReadOnlyList<ProcessActivitySummary> GetVisibleSummaries() =>
@@ -110,6 +154,13 @@ public sealed partial class ProcessTableViewModel : ObservableObject
         VisibleProcesses.Clear();
         IsEmpty = true;
         SelectedProcess = null;
+
+        // 重置打开中的详情弹窗累计数据并回填 _rowLookup，保证该进程再次出现时复用同一实例而不分裂
+        foreach (var row in _openDetailsRows)
+        {
+            row.ResetForClear();
+            _rowLookup[row.Key] = row;
+        }
     }
 
     /// <summary>移除已被底层聚合器淘汰的进程，防止长时间运行内存增长。留有余量，避免每秒都重建一遍集合。</summary>
@@ -122,23 +173,16 @@ public sealed partial class ProcessTableViewModel : ObservableObject
         }
 
         var alive = _lastAllSummaries.Select(static summary => summary.Key).ToHashSet();
-        foreach (var stale in _rowLookup.Keys.Where(key => !alive.Contains(key)).ToArray())
+        foreach (var stale in _rowLookup.Where(pair => !alive.Contains(pair.Key) && !pair.Value.IsDetailsOpen).Select(static pair => pair.Key).ToArray())
         {
             _rowLookup.Remove(stale);
         }
     }
 
-    private void RebuildVisible(bool keepOrder = false)
+    private HashSet<ProcessKey>? RebuildVisible(bool keepOrder = false)
     {
-        var filter = CurrentFilter;
-        var summaries = new List<ProcessActivitySummary>(_lastAllSummaries.Count);
-        foreach (var summary in _lastAllSummaries)
-        {
-            if (filter.Matches(summary))
-            {
-                summaries.Add(summary);
-            }
-        }
+        var pinnedKey = IsContextMenuOpen ? SelectedProcess?.Key : null;
+        var summaries = CollectMatchingSummaries(CurrentFilter, pinnedKey, out bool pinnedIncluded);
 
         ProcessSummarySorter.Sort(summaries, SortColumn, SortDescending);
         if (keepOrder)
@@ -146,14 +190,43 @@ public sealed partial class ProcessTableViewModel : ObservableObject
             summaries = KeepVisibleOrder(summaries);
         }
 
-        var rows = new ProcessRowViewModel[summaries.Count];
-        for (int i = 0; i < rows.Length; i++)
+        bool appendEvictedPinned = pinnedKey.HasValue && !pinnedIncluded && SelectedProcess is not null;
+        HashSet<ProcessKey>? updatedKeys = _openDetailsRows.Count > 0 ? new HashSet<ProcessKey>(summaries.Count) : null;
+        var rows = new List<ProcessRowViewModel>(summaries.Count + (appendEvictedPinned ? 1 : 0));
+        for (int i = 0; i < summaries.Count; i++)
         {
-            rows[i] = GetUpdatedRow(summaries[i]);
+            var row = GetUpdatedRow(summaries[i]);
+            rows.Add(row);
+            updatedKeys?.Add(row.Key);
+        }
+
+        // 若右键菜单打开期间选中行恰好被底层淘汰，仍暂时钉在可见列表中直至菜单关闭
+        if (appendEvictedPinned && SelectedProcess is { } pinnedRow)
+        {
+            pinnedRow.ApplyIdleTick();
+            rows.Add(pinnedRow);
         }
 
         VisibleProcesses.SyncTo(rows);
         IsEmpty = VisibleProcesses.Count == 0;
+        return updatedKeys;
+    }
+
+    private List<ProcessActivitySummary> CollectMatchingSummaries(ProcessFilter filter, ProcessKey? pinnedKey, out bool pinnedIncluded)
+    {
+        var summaries = new List<ProcessActivitySummary>(_lastAllSummaries.Count);
+        pinnedIncluded = false;
+        foreach (var summary in _lastAllSummaries)
+        {
+            bool isPinned = pinnedKey.HasValue && summary.Key == pinnedKey.Value;
+            if (filter.Matches(summary) || isPinned)
+            {
+                summaries.Add(summary);
+                pinnedIncluded |= isPinned;
+            }
+        }
+
+        return summaries;
     }
 
     private ProcessRowViewModel GetUpdatedRow(ProcessActivitySummary summary)
@@ -173,6 +246,42 @@ public sealed partial class ProcessTableViewModel : ObservableObject
         }
 
         return row;
+    }
+
+    /// <summary>持续刷新因筛选隐藏或已离开列表的详情弹窗行，跳过本轮主表已更新过的行避免重复通知。</summary>
+    private void SyncOpenDetailsRows(IReadOnlyList<ProcessActivitySummary> allSummaries, HashSet<ProcessKey>? updatedVisibleKeys)
+    {
+        if (_openDetailsRows.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var row in _openDetailsRows)
+        {
+            if (updatedVisibleKeys is not null && updatedVisibleKeys.Contains(row.Key))
+            {
+                continue;
+            }
+
+            ProcessActivitySummary? matched = null;
+            for (int i = 0; i < allSummaries.Count; i++)
+            {
+                if (allSummaries[i].Key == row.Key)
+                {
+                    matched = allSummaries[i];
+                    break;
+                }
+            }
+
+            if (matched is not null)
+            {
+                row.Apply(matched);
+            }
+            else
+            {
+                row.ApplyIdleTick();
+            }
+        }
     }
 
     /// <summary>已显示的行保持现有次序，新出现的行按排序结果追加在末尾（OrderBy 是稳定排序）。</summary>

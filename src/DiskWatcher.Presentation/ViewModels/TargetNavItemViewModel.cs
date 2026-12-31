@@ -9,14 +9,35 @@ namespace DiskWatcher.Presentation.ViewModels;
 /// </summary>
 public sealed partial class TargetNavItemViewModel : ObservableObject
 {
+    private string _awakeSubtitle = string.Empty;
+    private bool _isSleeping;
+
     public required MonitorTarget Target { get; init; }
     public required string Title { get; init; }
-    public required string Subtitle { get; init; }
+
+    public required string Subtitle
+    {
+        get => _isSleeping ? $"休眠中 · {_awakeSubtitle}" : _awakeSubtitle;
+        init => _awakeSubtitle = value;
+    }
 
     /// <summary>鼠标悬停时显示的技术细节（磁盘编号、文件系统、设备路径等）。</summary>
     public string? Description { get; init; }
     public bool IsRemovable { get; init; }
+    public bool IsVirtual { get; init; }
     public bool IsVolumeChild { get; init; }
+
+    public bool IsSleeping
+    {
+        get => _isSleeping;
+        set
+        {
+            if (SetProperty(ref _isSleeping, value))
+            {
+                OnPropertyChanged(nameof(Subtitle));
+            }
+        }
+    }
 
     [ObservableProperty]
     private double _liveTotalBytesPerSec;
@@ -33,5 +54,11 @@ public sealed partial class TargetNavItemViewModel : ObservableObject
         LiveTotalBytesPerSec = total;
         HasLiveTraffic = total >= 1;
         LiveRateLabel = HasLiveTraffic ? ByteRateFormatter.FormatBytesPerSec(total) : string.Empty;
+
+        // 休眠盘一旦出现实时读写流量即已唤醒，自动清除“休眠中”前缀避免自相矛盾
+        if (HasLiveTraffic && IsSleeping)
+        {
+            IsSleeping = false;
+        }
     }
 }

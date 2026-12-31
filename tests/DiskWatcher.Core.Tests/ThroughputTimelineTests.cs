@@ -66,4 +66,15 @@ public sealed class ThroughputTimelineTests
     [InlineData(7, "1 分钟")]
     public void WindowIsFoundByItsLength(int seconds, string expected) =>
         Assert.Equal(expected, HistoryWindow.FromSeconds(seconds).Label);
+
+    [Fact]
+    public void BackwardTimestampJump_SplitsSegmentsAndExcludesPointsAfterLatest()
+    {
+        // t=100,101 后墙钟回拨到 t=20,21：回拨点应拆段，且窗口起点应从回拨后的新段起算，避免画出折返曲线
+        var points = PointsAt(100, 101, 20, 21);
+
+        Assert.Equal(2, ThroughputTimeline.FindSegmentEnd(points, 0, HistoryWindow.Minute));
+        Assert.Equal(4, ThroughputTimeline.FindSegmentEnd(points, 2, HistoryWindow.Minute));
+        Assert.Equal(2, ThroughputTimeline.FindWindowStart(points, HistoryWindow.Minute));
+    }
 }

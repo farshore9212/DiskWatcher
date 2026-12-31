@@ -57,18 +57,23 @@ internal sealed class HistoryTier(TimeSpan bucket, TimeSpan publishInterval, int
         }
 
         _publishedUtc = now;
-        var points = new ThroughputPoint[_completed.Count + (isFull ? 0 : 1)];
-        for (int i = 0; i < _completed.Count; i++)
+        PublishPoints(includeCurrentBucket: !isFull);
+    }
+
+    /// <summary>遇到休眠唤醒或时钟回跳断档时封存当前未满槽位，避免跨断档合并统计或让后续采样因时间倒流而冻结发布。</summary>
+    public void SealOpenBucket()
+    {
+        if (_measuredSeconds > 0)
         {
-            points[i] = _completed[i];
+            _completed.Add(CreatePoint());
+            _bytesByProgram.Clear();
+            _measuredSeconds = 0;
+            _sum = default;
+            PublishPoints(includeCurrentBucket: false);
         }
 
-        if (!isFull)
-        {
-            points[^1] = CreatePoint();
-        }
-
-        Points = points;
+        _bucketStartUtc = default;
+        _publishedUtc = default;
     }
 
     public void Clear()
@@ -77,8 +82,25 @@ internal sealed class HistoryTier(TimeSpan bucket, TimeSpan publishInterval, int
         _bytesByProgram.Clear();
         _measuredSeconds = 0;
         _sum = default;
+        _bucketStartUtc = default;
         _publishedUtc = default;
         Points = [];
+    }
+
+    private void PublishPoints(bool includeCurrentBucket)
+    {
+        var points = new ThroughputPoint[_completed.Count + (includeCurrentBucket ? 1 : 0)];
+        for (int i = 0; i < _completed.Count; i++)
+        {
+            points[i] = _completed[i];
+        }
+
+        if (includeCurrentBucket)
+        {
+            points[^1] = CreatePoint();
+        }
+
+        Points = points;
     }
 
     private ThroughputPoint CreatePoint()

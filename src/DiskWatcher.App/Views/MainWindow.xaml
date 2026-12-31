@@ -47,7 +47,8 @@
                      AutomationProperties.Name="监控目标">
                 <ListBox.ItemTemplate>
                     <DataTemplate>
-                        <DockPanel ToolTip="{Binding Description}">
+                        <DockPanel ToolTip="{Binding Description}"
+                                   ToolTipService.IsEnabled="{Binding Description, Converter={StaticResource HasValue}}">
                             <TextBlock x:Name="Icon"
                                        Style="{StaticResource GlyphText}"
                                        Text="&#xEDA2;"
@@ -73,6 +74,9 @@
                             </DataTrigger>
                             <DataTrigger Binding="{Binding IsRemovable}" Value="True">
                                 <Setter TargetName="Icon" Property="Text" Value="&#xE88E;" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsVirtual}" Value="True">
+                                <Setter TargetName="Icon" Property="Text" Value="&#xE958;" />
                             </DataTrigger>
                             <DataTrigger Binding="{Binding IsVolumeChild}" Value="True">
                                 <Setter TargetName="Icon" Property="Text" Value="" />
@@ -248,53 +252,8 @@
                 <!-- 总览：实时数值 + 曲线 -->
                 <Border Grid.Row="2" Style="{StaticResource CardStyle}" Margin="0,14,0,6" Padding="18,12,14,8">
                     <StackPanel>
-                        <Grid>
-                            <!-- 高度只够一行：窗口变窄时，靠后的次要数值会换到第二行而隐藏，读写速率始终完整显示 -->
-                            <WrapPanel Margin="0,0,322,0" Height="66" ClipToBounds="True">
-                                <WrapPanel.Resources>
-                                    <!-- 暂停后数值定格，变淡以免误认为仍在更新 -->
-                                    <Style TargetType="StackPanel" x:Key="Stat">
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding Session.IsMonitoring}" Value="False">
-                                                <Setter Property="Opacity" Value="0.5" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </WrapPanel.Resources>
-
-                                <StackPanel Style="{StaticResource Stat}" MinWidth="148">
-                                    <StackPanel Orientation="Horizontal">
-                                        <Rectangle Style="{StaticResource SeriesKey}" Fill="{DynamicResource ReadBrush}" />
-                                        <TextBlock Text="读取" Style="{StaticResource SecondaryText}" />
-                                    </StackPanel>
-                                    <TextBlock Text="{Binding Overview.TotalReadBytesPerSec, Converter={StaticResource Rate}}" Style="{StaticResource StatValueText}" />
-                                    <TextBlock Text="{Binding Overview.SessionCumulativeReadBytes, Converter={StaticResource Size}, StringFormat=累计 {0}}" Style="{StaticResource SecondaryText}" />
-                                </StackPanel>
-
-                                <StackPanel Style="{StaticResource Stat}" MinWidth="148">
-                                    <StackPanel Orientation="Horizontal">
-                                        <Rectangle Style="{StaticResource SeriesKey}" Fill="{DynamicResource WriteBrush}" />
-                                        <TextBlock Text="写入" Style="{StaticResource SecondaryText}" />
-                                    </StackPanel>
-                                    <TextBlock Text="{Binding Overview.TotalWriteBytesPerSec, Converter={StaticResource Rate}}" Style="{StaticResource StatValueText}" />
-                                    <TextBlock Text="{Binding Overview.SessionCumulativeWriteBytes, Converter={StaticResource Size}, StringFormat=累计 {0}}" Style="{StaticResource SecondaryText}" />
-                                </StackPanel>
-
-                                <StackPanel Style="{StaticResource Stat}" MinWidth="88">
-                                    <TextBlock Text="每秒次数" Style="{StaticResource SecondaryText}" ToolTip="IOPS：每秒完成的读写请求数" />
-                                    <!-- 右侧留白：数字很长时不与下一项连成一串 -->
-                                    <TextBlock Text="{Binding Overview.TotalIops, Converter={StaticResource Iops}}" Style="{StaticResource StatValueText}" Margin="0,2,12,1" />
-                                    <TextBlock Text="{Binding Overview.TotalCapturedEvents, StringFormat=累计 {0:N0}}" Style="{StaticResource SecondaryText}" Margin="0,0,8,0" />
-                                </StackPanel>
-
-                                <StackPanel Style="{StaticResource Stat}" MinWidth="88">
-                                    <TextBlock Text="活跃程序" Style="{StaticResource SecondaryText}" ToolTip="此刻正在读写的应用与服务数量" />
-                                    <TextBlock Text="{Binding Overview.ActiveProcessCount}" Style="{StaticResource StatValueText}" />
-                                    <TextBlock Text="{Binding Overview.TotalObservedProcessCount, StringFormat=共出现 {0}}" Style="{StaticResource SecondaryText}" />
-                                </StackPanel>
-                            </WrapPanel>
-
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="12,0,0,0">
                                 <StackPanel Orientation="Horizontal" Visibility="{Binding Overview.IsChartExpanded, Converter={StaticResource VisibleWhen}}">
                                     <ToggleButton Content="对数"
                                                   AutomationProperties.Name="对数刻度"
@@ -343,7 +302,52 @@
                                     </Button.Style>
                                 </Button>
                             </StackPanel>
-                        </Grid>
+
+                            <!-- 高度只够一行：窗口变窄时，靠后的次要数值会换到第二行而隐藏，读写速率始终完整显示 -->
+                            <WrapPanel Height="66" ClipToBounds="True">
+                                <WrapPanel.Resources>
+                                    <!-- 暂停后数值定格，变淡以免误认为仍在更新 -->
+                                    <Style TargetType="StackPanel" x:Key="Stat">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Session.IsMonitoring}" Value="False">
+                                                <Setter Property="Opacity" Value="0.5" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </WrapPanel.Resources>
+
+                                <StackPanel Style="{StaticResource Stat}" MinWidth="148">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Rectangle Style="{StaticResource SeriesKey}" Fill="{DynamicResource ReadBrush}" />
+                                        <TextBlock Text="读取" Style="{StaticResource SecondaryText}" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding Overview.TotalReadBytesPerSec, Converter={StaticResource Rate}}" Style="{StaticResource StatValueText}" />
+                                    <TextBlock Text="{Binding Overview.SessionCumulativeReadBytes, Converter={StaticResource Size}, StringFormat=累计 {0}}" Style="{StaticResource SecondaryText}" />
+                                </StackPanel>
+
+                                <StackPanel Style="{StaticResource Stat}" MinWidth="148">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Rectangle Style="{StaticResource SeriesKey}" Fill="{DynamicResource WriteBrush}" />
+                                        <TextBlock Text="写入" Style="{StaticResource SecondaryText}" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding Overview.TotalWriteBytesPerSec, Converter={StaticResource Rate}}" Style="{StaticResource StatValueText}" />
+                                    <TextBlock Text="{Binding Overview.SessionCumulativeWriteBytes, Converter={StaticResource Size}, StringFormat=累计 {0}}" Style="{StaticResource SecondaryText}" />
+                                </StackPanel>
+
+                                <StackPanel Style="{StaticResource Stat}" MinWidth="88">
+                                    <TextBlock Text="每秒次数" Style="{StaticResource SecondaryText}" ToolTip="IOPS：每秒完成的读写请求数" />
+                                    <!-- 右侧留白：数字很长时不与下一项连成一串 -->
+                                    <TextBlock Text="{Binding Overview.TotalIops, Converter={StaticResource Iops}}" Style="{StaticResource StatValueText}" Margin="0,2,12,1" />
+                                    <TextBlock Text="{Binding Overview.TotalCapturedEvents, StringFormat=累计 {0:N0}}" Style="{StaticResource SecondaryText}" Margin="0,0,8,0" />
+                                </StackPanel>
+
+                                <StackPanel Style="{StaticResource Stat}" MinWidth="88">
+                                    <TextBlock Text="活跃程序" Style="{StaticResource SecondaryText}" ToolTip="此刻正在读写的应用与服务数量" />
+                                    <TextBlock Text="{Binding Overview.ActiveProcessCount}" Style="{StaticResource StatValueText}" />
+                                    <TextBlock Text="{Binding Overview.TotalObservedProcessCount, StringFormat=共出现 {0}}" Style="{StaticResource SecondaryText}" />
+                                </StackPanel>
+                            </WrapPanel>
+                        </DockPanel>
 
                         <controls:ThroughputChartControl Height="150"
                                                          Margin="-14,8,0,0"
@@ -432,6 +436,7 @@
                                       SelectedItem="{Binding Processes.SelectedProcess, Mode=TwoWay}"
                                       Sorting="OnProcessesGridSorting"
                                       PreviewMouseRightButtonDown="OnGridPreviewMouseRightButtonDown"
+                                      PreviewMouseRightButtonUp="OnProcessesGridPreviewMouseRightButtonUp"
                                       PreviewKeyDown="OnProcessesGridPreviewKeyDown"
                                       MouseDoubleClick="OnProcessesGridMouseDoubleClick"
                                       MouseMove="OnProcessesGridMouseMove"
@@ -447,26 +452,27 @@
                                         <MenuItem Header="查看详情"
                                                   InputGestureText="Enter"
                                                   Command="{Binding Actions.OpenDetailsCommand}"
-                                                  CommandParameter="{Binding Processes.SelectedProcess}" />
+                                                  CommandParameter="{Binding Processes.SelectedProcess}"
+                                                  IsEnabled="{Binding Processes.SelectedProcess, Converter={StaticResource IsNotNull}, FallbackValue=False, TargetNullValue=False}" />
                                         <Separator />
                                         <MenuItem Header="打开程序所在文件夹"
                                                   Command="{Binding Actions.OpenExecutableFolderCommand}"
                                                   CommandParameter="{Binding Processes.SelectedProcess}"
-                                                  IsEnabled="{Binding Processes.SelectedProcess.HasExecutablePath, FallbackValue=False}" />
+                                                  IsEnabled="{Binding Processes.SelectedProcess.HasExecutablePath, FallbackValue=False, TargetNullValue=False}" />
                                         <MenuItem Header="复制程序路径"
                                                   Command="{Binding Actions.CopyTextCommand}"
                                                   CommandParameter="{Binding Processes.SelectedProcess.ExecutablePath}"
-                                                  IsEnabled="{Binding Processes.SelectedProcess.HasExecutablePath, FallbackValue=False}" />
+                                                  IsEnabled="{Binding Processes.SelectedProcess.HasExecutablePath, FallbackValue=False, TargetNullValue=False}" />
                                         <Separator />
                                         <MenuItem Header="打开当前文件所在文件夹"
                                                   Command="{Binding Actions.OpenActiveFileFolderCommand}"
                                                   CommandParameter="{Binding Processes.SelectedProcess.PrimaryFilePath}"
-                                                  IsEnabled="{Binding Processes.SelectedProcess.HasPrimaryFilePath, FallbackValue=False}" />
+                                                  IsEnabled="{Binding Processes.SelectedProcess.HasPrimaryFilePath, FallbackValue=False, TargetNullValue=False}" />
                                         <MenuItem Header="复制当前文件路径"
                                                   InputGestureText="Ctrl+C"
                                                   Command="{Binding Actions.CopyTextCommand}"
                                                   CommandParameter="{Binding Processes.SelectedProcess.PrimaryFilePath}"
-                                                  IsEnabled="{Binding Processes.SelectedProcess.HasPrimaryFilePath, FallbackValue=False}" />
+                                                  IsEnabled="{Binding Processes.SelectedProcess.PrimaryFilePath, Converter={StaticResource HasValue}, FallbackValue=False, TargetNullValue=False}" />
                                         <Separator />
                                         <MenuItem Header="停止服务…"
                                                   Command="{Binding Actions.StopServiceCommand}"
@@ -480,7 +486,7 @@
                                                   InputGestureText="Delete"
                                                   Command="{Binding Actions.TerminateProcessCommand}"
                                                   CommandParameter="{Binding Processes.SelectedProcess}"
-                                                  IsEnabled="{Binding Processes.SelectedProcess.CanTerminateProcess, FallbackValue=False}" />
+                                                  IsEnabled="{Binding Processes.SelectedProcess.CanTerminateProcess, FallbackValue=False, TargetNullValue=False}" />
                                     </ContextMenu>
                                 </DataGrid.ContextMenu>
 
@@ -493,7 +499,7 @@
                                         </DataGridTemplateColumn.CellStyle>
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <DockPanel ToolTip="{Binding DisplayName}">
+                                                <DockPanel ToolTip="{Binding NameToolTip}">
                                                     <Grid Width="16" Height="16" Margin="0,0,10,0" ToolTip="{Binding CategoryLabel}">
                                                         <Image x:Name="AppIcon"
                                                                infra:ProcessIcon.Path="{Binding ExecutablePath}"
@@ -521,7 +527,7 @@
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
 
-                                    <DataGridTextColumn Header="PID" infra:ColumnChooser.Key="pid" Binding="{Binding ProcessId}" Width="66" SortMemberPath="ProcessId" HeaderStyle="{StaticResource NumberHeaderStyle}" ElementStyle="{StaticResource CellSecondaryNumber}" />
+                                    <DataGridTextColumn Header="PID" infra:ColumnChooser.Key="pid" Binding="{Binding ProcessId, Converter={StaticResource PidDisplay}}" Width="66" SortMemberPath="ProcessId" HeaderStyle="{StaticResource NumberHeaderStyle}" ElementStyle="{StaticResource CellSecondaryNumber}" />
                                     <DataGridTextColumn Header="读取" infra:ColumnChooser.Key="read" HeaderTemplate="{StaticResource ReadHeaderTemplate}" Binding="{Binding ReadBytesPerSec, Converter={StaticResource RateCell}}" Width="96" SortMemberPath="ReadBytesPerSec" HeaderStyle="{StaticResource NumberHeaderStyle}" ElementStyle="{StaticResource CellNumber}" />
                                     <DataGridTextColumn Header="写入" infra:ColumnChooser.Key="write" HeaderTemplate="{StaticResource WriteHeaderTemplate}" Binding="{Binding WriteBytesPerSec, Converter={StaticResource RateCell}}" Width="96" SortMemberPath="WriteBytesPerSec" HeaderStyle="{StaticResource NumberHeaderStyle}" ElementStyle="{StaticResource CellNumber}" />
                                     <DataGridTextColumn Header="合计" infra:ColumnChooser.Key="total" Binding="{Binding TotalBytesPerSec, Converter={StaticResource RateCell}}" Width="96" SortMemberPath="TotalBytesPerSec" SortDirection="Descending" HeaderStyle="{StaticResource NumberHeaderStyle}" ElementStyle="{StaticResource CellNumber}" />
@@ -539,7 +545,9 @@
                                         </DataGridTemplateColumn.CellStyle>
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Style="{StaticResource CellText}" ToolTip="{Binding PrimaryFilePath}">
+                                                <TextBlock Style="{StaticResource CellText}"
+                                                           ToolTip="{Binding PrimaryFilePath}"
+                                                           ToolTipService.IsEnabled="{Binding PrimaryFilePath, Converter={StaticResource HasValue}}">
                                                     <Run Text="{Binding PrimaryFilePath, Mode=OneWay, Converter={StaticResource PathName}}" />
                                                     <Run Text=" " />
                                                     <Run Text="{Binding PrimaryFilePath, Mode=OneWay, Converter={StaticResource PathDirectory}}"
@@ -632,6 +640,7 @@
                                               RowHeight="28"
                                               ItemsSource="{Binding Processes.SelectedProcess.ActiveFiles}"
                                               PreviewMouseRightButtonDown="OnGridPreviewMouseRightButtonDown"
+                                              ContextMenuOpening="OnFilesGridContextMenuOpening"
                                               PreviewKeyDown="OnFilesGridPreviewKeyDown"
                                               AutomationProperties.Name="文件明细">
                                         <DataGrid.RowStyle>
@@ -643,11 +652,13 @@
                                             <ContextMenu>
                                                 <MenuItem Header="打开文件所在文件夹"
                                                           Command="{Binding Actions.OpenActiveFileFolderCommand}"
-                                                          CommandParameter="{Binding PlacementTarget.SelectedItem.FilePath, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                          CommandParameter="{Binding PlacementTarget.SelectedItem.FilePath, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                          IsEnabled="{Binding PlacementTarget.SelectedItem.FilePath, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource HasRealFilePath}, FallbackValue=False, TargetNullValue=False}" />
                                                 <MenuItem Header="复制文件路径"
                                                           InputGestureText="Ctrl+C"
                                                           Command="{Binding Actions.CopyTextCommand}"
-                                                          CommandParameter="{Binding PlacementTarget.SelectedItem.FilePath, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                          CommandParameter="{Binding PlacementTarget.SelectedItem.FilePath, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                          IsEnabled="{Binding PlacementTarget.SelectedItem.FilePath, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource HasValue}, FallbackValue=False, TargetNullValue=False}" />
                                             </ContextMenu>
                                         </DataGrid.ContextMenu>
                                         <DataGrid.Columns>
@@ -659,7 +670,9 @@
                                                 </DataGridTemplateColumn.CellStyle>
                                                 <DataGridTemplateColumn.CellTemplate>
                                                     <DataTemplate>
-                                                        <TextBlock Style="{StaticResource CellText}" ToolTip="{Binding FilePath}">
+                                                        <TextBlock Style="{StaticResource CellText}"
+                                                                   ToolTip="{Binding FilePath}"
+                                                                   ToolTipService.IsEnabled="{Binding FilePath, Converter={StaticResource HasValue}}">
                                                             <Run Text="{Binding FilePath, Mode=OneWay, Converter={StaticResource PathName}}" />
                                                             <Run Text=" " />
                                                             <Run Text="{Binding FilePath, Mode=OneWay, Converter={StaticResource PathDirectory}}"
@@ -669,7 +682,14 @@
                                                     </DataTemplate>
                                                 </DataGridTemplateColumn.CellTemplate>
                                             </DataGridTemplateColumn>
-                                            <DataGridTextColumn HeaderStyle="{StaticResource GridHeaderStyle}" x:Name="FileOwnerColumn" Header="可能来自" Visibility="Collapsed" Binding="{Binding AttributedOwnerHint}" Width="180" CanUserSort="False" ElementStyle="{StaticResource CellSecondaryText}" />
+                                            <DataGridTextColumn HeaderStyle="{StaticResource GridHeaderStyle}" x:Name="FileOwnerColumn" Header="可能来自" Visibility="Collapsed" Binding="{Binding AttributedOwnerHint}" Width="180" CanUserSort="False">
+                                                <DataGridTextColumn.ElementStyle>
+                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource CellSecondaryText}">
+                                                        <Setter Property="ToolTip" Value="{Binding AttributedOwnerHint}" />
+                                                        <Setter Property="ToolTipService.IsEnabled" Value="{Binding AttributedOwnerHint, Converter={StaticResource HasValue}}" />
+                                                    </Style>
+                                                </DataGridTextColumn.ElementStyle>
+                                            </DataGridTextColumn>
                                             <DataGridTextColumn Header="读取" HeaderTemplate="{StaticResource ReadHeaderTemplate}" Binding="{Binding ReadBytes, Converter={StaticResource SizeCell}}" Width="92" CanUserSort="False" HeaderStyle="{StaticResource NumberHeaderStyle}" ElementStyle="{StaticResource CellNumber}" />
                                             <DataGridTextColumn Header="写入" HeaderTemplate="{StaticResource WriteHeaderTemplate}" Binding="{Binding WriteBytes, Converter={StaticResource SizeCell}}" Width="92" CanUserSort="False" HeaderStyle="{StaticResource NumberHeaderStyle}" ElementStyle="{StaticResource CellNumber}" />
                                             <DataGridTextColumn Header="读次数" Binding="{Binding ReadOps, Converter={StaticResource CountCell}}" Width="72" CanUserSort="False" HeaderStyle="{StaticResource NumberHeaderStyle}" ElementStyle="{StaticResource CellSecondaryNumber}" />
@@ -701,15 +721,18 @@
                                     <ContextMenu Opened="OnLogsMenuOpened" Closed="OnLogsMenuClosed">
                                         <MenuItem Header="在“应用与服务”中查看此程序"
                                                   Command="{Binding FilterByLogProcessCommand}"
-                                                  CommandParameter="{Binding ActivityLog.SelectedEntry}" />
+                                                  CommandParameter="{Binding ActivityLog.SelectedEntry}"
+                                                  IsEnabled="{Binding ActivityLog.SelectedEntry, Converter={StaticResource IsNotNull}, FallbackValue=False, TargetNullValue=False}" />
                                         <Separator />
                                         <MenuItem Header="打开文件所在文件夹"
                                                   Command="{Binding Actions.OpenActiveFileFolderCommand}"
-                                                  CommandParameter="{Binding ActivityLog.SelectedEntry.FilePath}" />
+                                                  CommandParameter="{Binding ActivityLog.SelectedEntry.FilePath}"
+                                                  IsEnabled="{Binding ActivityLog.SelectedEntry.FilePath, Converter={StaticResource HasRealFilePath}, FallbackValue=False, TargetNullValue=False}" />
                                         <MenuItem Header="复制文件路径"
                                                   InputGestureText="Ctrl+C"
                                                   Command="{Binding Actions.CopyTextCommand}"
-                                                  CommandParameter="{Binding ActivityLog.SelectedEntry.FilePath}" />
+                                                  CommandParameter="{Binding ActivityLog.SelectedEntry.FilePath}"
+                                                  IsEnabled="{Binding ActivityLog.SelectedEntry.FilePath, Converter={StaticResource HasValue}, FallbackValue=False, TargetNullValue=False}" />
                                     </ContextMenu>
                                 </DataGrid.ContextMenu>
                                 <DataGrid.Columns>
@@ -748,7 +771,7 @@
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTextColumn Header="PID" infra:ColumnChooser.Key="log.pid" Visibility="Collapsed" Binding="{Binding ProcessId}" Width="66" CanUserSort="False" HeaderStyle="{StaticResource NumberHeaderStyle}" ElementStyle="{StaticResource CellSecondaryNumber}" />
+                                    <DataGridTextColumn Header="PID" infra:ColumnChooser.Key="log.pid" Visibility="Collapsed" Binding="{Binding ProcessId, Converter={StaticResource PidDisplay}}" Width="66" CanUserSort="False" HeaderStyle="{StaticResource NumberHeaderStyle}" ElementStyle="{StaticResource CellSecondaryNumber}" />
                                     <DataGridTextColumn HeaderStyle="{StaticResource GridHeaderStyle}" Header="位置" infra:ColumnChooser.Key="log.drive" Binding="{Binding DriveOrDisk}" Width="64" CanUserSort="False" ElementStyle="{StaticResource CellSecondaryText}" />
                                     <DataGridTextColumn HeaderStyle="{StaticResource GridHeaderStyle}" Header="来源" infra:ColumnChooser.Key="log.source" Visibility="Collapsed" Binding="{Binding Source, Converter={StaticResource IoSourceLabel}}" Width="64" CanUserSort="False" ElementStyle="{StaticResource CellSecondaryText}" />
                                     <DataGridTemplateColumn HeaderStyle="{StaticResource GridHeaderStyle}" Header="文件" Width="*" MinWidth="160" CanUserSort="False">
@@ -759,7 +782,9 @@
                                         </DataGridTemplateColumn.CellStyle>
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Style="{StaticResource CellText}" ToolTip="{Binding FilePath}">
+                                                <TextBlock Style="{StaticResource CellText}"
+                                                           ToolTip="{Binding FilePath}"
+                                                           ToolTipService.IsEnabled="{Binding FilePath, Converter={StaticResource HasValue}}">
                                                     <Run Text="{Binding FilePath, Mode=OneWay, Converter={StaticResource PathName}}" />
                                                     <Run Text=" " />
                                                     <Run Text="{Binding FilePath, Mode=OneWay, Converter={StaticResource PathDirectory}}"
@@ -769,7 +794,14 @@
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTextColumn HeaderStyle="{StaticResource GridHeaderStyle}" Header="可能来自" infra:ColumnChooser.Key="log.owner" Visibility="Collapsed" Binding="{Binding AttributedOwnerHint}" Width="160" CanUserSort="False" ElementStyle="{StaticResource CellSecondaryText}" />
+                                    <DataGridTextColumn HeaderStyle="{StaticResource GridHeaderStyle}" Header="可能来自" infra:ColumnChooser.Key="log.owner" Visibility="Collapsed" Binding="{Binding AttributedOwnerHint}" Width="160" CanUserSort="False">
+                                        <DataGridTextColumn.ElementStyle>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource CellSecondaryText}">
+                                                <Setter Property="ToolTip" Value="{Binding AttributedOwnerHint}" />
+                                                <Setter Property="ToolTipService.IsEnabled" Value="{Binding AttributedOwnerHint, Converter={StaticResource HasValue}}" />
+                                            </Style>
+                                        </DataGridTextColumn.ElementStyle>
+                                    </DataGridTextColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
 

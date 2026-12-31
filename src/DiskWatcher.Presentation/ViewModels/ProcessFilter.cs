@@ -19,7 +19,7 @@ internal readonly record struct ProcessFilter(ProcessCategory? Category, bool Ac
     private bool MatchesIdentity(ProcessIdentity identity) =>
         Contains(identity.DisplayName) ||
         Contains(identity.ProcessName) ||
-        Contains(identity.ProcessId.ToString(CultureInfo.InvariantCulture)) ||
+        (identity.ProcessId >= 0 && Contains(identity.ProcessId.ToString(CultureInfo.InvariantCulture))) ||
         Contains(identity.ServiceName) ||
         Contains(identity.ServiceDisplayName) ||
         Contains(identity.ExecutablePath) ||

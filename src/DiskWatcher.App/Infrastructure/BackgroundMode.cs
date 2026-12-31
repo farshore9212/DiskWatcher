@@ -28,6 +28,7 @@ internal sealed class BackgroundMode : IDisposable
         _icon = new TrayIcon(source);
         _icon.Activated += Restore;
         _icon.MenuRequested += OpenMenu;
+        _icon.RestoreFailed += Restore;
         _menu = CreateMenu(exit);
         _tipTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2) };
         _tipTimer.Tick += (_, _) => _icon.SetTip(CreateTip());
@@ -71,7 +72,12 @@ internal sealed class BackgroundMode : IDisposable
     public void Dispose()
     {
         _tipTimer.Stop();
+        _menu.IsOpen = false;
+        _icon.Activated -= Restore;
+        _icon.MenuRequested -= OpenMenu;
+        _icon.RestoreFailed -= Restore;
         _viewModel.Session.PropertyChanged -= OnSessionPropertyChanged;
+        _viewModel.IsInBackground = false;
         _icon.Dispose();
     }
 
@@ -88,8 +94,27 @@ internal sealed class BackgroundMode : IDisposable
         return menu;
     }
 
-    private void OpenMenu()
+    private void OpenMenu(int screenX, int screenY)
     {
+        bool nearCursor = GetCursorPos(out var cursor) &&
+            Math.Abs(cursor.X - screenX) <= 16 &&
+            Math.Abs(cursor.Y - screenY) <= 16;
+
+        if (nearCursor)
+        {
+            _menu.Placement = PlacementMode.MousePoint;
+            _menu.HorizontalOffset = 0;
+            _menu.VerticalOffset = 0;
+        }
+        else
+        {
+            uint dpi = GetDpiForSystem();
+            double scale = dpi > 0 ? dpi / 96.0 : 1.0;
+            _menu.Placement = PlacementMode.AbsolutePoint;
+            _menu.HorizontalOffset = screenX / scale;
+            _menu.VerticalOffset = screenY / scale;
+        }
+
         _menu.IsOpen = true;
 
         // 只有前台窗口才会在用户点击别处时收到通知；不这样做，菜单会一直停留在屏幕上
@@ -115,7 +140,21 @@ internal sealed class BackgroundMode : IDisposable
         }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(IntPtr window);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out POINT point);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForSystem();
 }

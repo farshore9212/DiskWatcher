@@ -15,7 +15,7 @@ namespace DiskWatcher.Windows.Processes;
 /// - 短命进程在解析前就已退出时，用 ETW 进程启动事件携带的信息还原其身份；
 /// - 为无效线程 ID 建立短 TTL 负缓存，避免频繁失败的 OpenThread 调用。
 /// </summary>
-public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
+public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver, IDisposable
 {
     private const int MaxCacheEntries = 4096;
     private static readonly TimeSpan ThreadPidCacheTtl = TimeSpan.FromSeconds(2);
@@ -85,6 +85,19 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
         _fileDescriptions = new FileDescriptionCache(diagnostics);
     }
 
+    internal static bool IsCriticalSystemProcessName(string? processName) =>
+        !string.IsNullOrWhiteSpace(processName) &&
+        CriticalSystemProcessNames.Contains(Path.GetFileNameWithoutExtension(processName));
+
+    public void Dispose() => _fileDescriptions.Dispose();
+
+    public void ResetVolatileCaches()
+    {
+        _processCache.Clear();
+        _threadPidCache.Clear();
+        _serviceCatalog.ResetVolatileCaches();
+    }
+
     public void NotifyProcessStarted(ProcessStartRecord process)
     {
         ArgumentNullException.ThrowIfNull(process);
@@ -94,8 +107,9 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
             _startRecords.Set(process.ProcessId, process);
         }
 
-        // PID 被系统复用时立即清除旧元数据缓存，保证新进程拿到全新的 ProcessStartTimeTicks
+        // PID 被系统复用时立即清除旧元数据缓存、服务标签与 PPL 负缓存，保证新进程拿到全新身份
         _processCache.TryRemove(process.ProcessId, out _);
+        _serviceCatalog.NotifyProcessStarted(process.ProcessId);
     }
 
     public void NotifyProcessStopped(int processId)
@@ -125,12 +139,23 @@ public sealed class WindowsProcessMetadataResolver : IProcessMetadataResolver
             effectivePid = TryGetProcessIdFromThreadCached(threadId);
         }
 
-        if (effectivePid <= 0)
+        if (effectivePid == 0)
         {
             return new ProcessIdentity
             {
-                ProcessId = Math.Max(0, effectivePid),
-                ProcessName = effectivePid == 0 ? "System Idle" : "System / 未知进程",
+                ProcessId = 0,
+                ProcessName = "System Idle",
+                Category = ProcessCategory.SystemKernel,
+                IsCriticalSystemProcess = true
+            };
+        }
+
+        if (effectivePid < 0)
+        {
+            return new ProcessIdentity
+            {
+                ProcessId = -1,
+                ProcessName = "System / 未知进程",
                 Category = ProcessCategory.SystemKernel,
                 IsCriticalSystemProcess = true
             };

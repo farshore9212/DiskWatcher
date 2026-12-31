@@ -12,16 +12,23 @@ namespace DiskWatcher.Core.Aggregation;
 /// </summary>
 public sealed class IoMetricsAggregator
 {
+    private const double MinElapsedSeconds = 0.1;
+    private const double DefaultIntervalSeconds = 1.0;
+    private const double MaxNormalIntervalSeconds = 15.0;
+
     private readonly object _sync = new();
     private readonly int _smoothingWindowSlots;
     private readonly int _maxTrackedProcesses;
+    private readonly TimeProvider? _monotonicClock;
     private readonly Dictionary<ProcessKey, ProcessActivityTracker> _processes = [];
+    private readonly RateWindow _allDisksTraffic;
     private readonly Dictionary<int, RateWindow> _diskTraffic = [];
     private readonly Dictionary<string, RateWindow> _volumeTraffic = new(StringComparer.OrdinalIgnoreCase);
     private readonly RecentFileOwners _recentFileOwners = new();
     private readonly ThroughputHistory _history;
 
     private DateTimeOffset? _lastSnapshotUtc;
+    private long? _lastSnapshotTimestamp;
     private long _sessionCumulativeReadBytes;
     private long _sessionCumulativeWriteBytes;
     private long _totalCapturedEvents;
@@ -29,7 +36,8 @@ public sealed class IoMetricsAggregator
     public IoMetricsAggregator(
         int maxHistoryPoints = 300,
         int smoothingWindowSlots = 2,
-        int maxTrackedProcesses = 1000)
+        int maxTrackedProcesses = 1000,
+        TimeProvider? monotonicClock = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxHistoryPoints);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(smoothingWindowSlots);
@@ -37,6 +45,8 @@ public sealed class IoMetricsAggregator
 
         _smoothingWindowSlots = smoothingWindowSlots;
         _maxTrackedProcesses = maxTrackedProcesses;
+        _monotonicClock = monotonicClock;
+        _allDisksTraffic = new RateWindow(smoothingWindowSlots);
         _history = new ThroughputHistory(maxHistoryPoints);
     }
 
@@ -52,9 +62,26 @@ public sealed class IoMetricsAggregator
 
         lock (_sync)
         {
-            if (match.ResolvedDiskNumber >= 0)
+            bool countedForDisks = false;
+            if (match.SpannedDiskNumbers is { Count: > 0 } spannedDisks)
+            {
+                for (int i = 0; i < spannedDisks.Count; i++)
+                {
+                    AddTrafficLocked(_diskTraffic, spannedDisks[i], operation, bytes);
+                }
+
+                countedForDisks = true;
+            }
+            else if (match.ResolvedDiskNumber >= 0 || (match.ResolvedDiskNumber == -1 && match.VolumeKey is not null))
             {
                 AddTrafficLocked(_diskTraffic, match.ResolvedDiskNumber, operation, bytes);
+                countedForDisks = true;
+            }
+
+            if (countedForDisks)
+            {
+                // “全部硬盘”汇总只计一次，避免跨区卷在多块物理盘之间被重复累加 N 倍
+                _allDisksTraffic.Pending.AddTransfer(operation, bytes);
             }
 
             if (match.VolumeKey is { } volumeKey)
@@ -104,9 +131,8 @@ public sealed class IoMetricsAggregator
         lock (_sync)
         {
             _lastSnapshotUtc = nowUtc;
-            foreach (var window in _processes.Values.Select(static process => process.Window)
-                         .Concat(_diskTraffic.Values)
-                         .Concat(_volumeTraffic.Values))
+            _lastSnapshotTimestamp = _monotonicClock?.GetTimestamp();
+            foreach (var window in EnumerateAllWindowsLocked())
             {
                 window.Clear();
             }
@@ -136,10 +162,7 @@ public sealed class IoMetricsAggregator
     {
         lock (_sync)
         {
-            double elapsedSeconds = _lastSnapshotUtc.HasValue
-                ? Math.Max(0.1, (nowUtc - _lastSnapshotUtc.Value).TotalSeconds)
-                : 1.0;
-            _lastSnapshotUtc = nowUtc;
+            double elapsedSeconds = ComputeElapsedSecondsLocked(nowUtc);
 
             int activeProcessCount = 0;
             var point = new ThroughputPoint(nowUtc, 0, 0, 0, 0);
@@ -160,6 +183,7 @@ public sealed class IoMetricsAggregator
             summaries.Sort(CompareByActivity);
             _history.Append(point, elapsedSeconds, summaries);
             var (recent, lastHour, lastDay) = _history.TakeSnapshot();
+            var allDisksRates = _allDisksTraffic.Advance(elapsedSeconds);
 
             return new MetricsSnapshot
             {
@@ -179,6 +203,7 @@ public sealed class IoMetricsAggregator
                 History = recent,
                 LastHour = lastHour,
                 LastDay = lastDay,
+                AllDisksBadge = new DiskActivityBadge(allDisksRates.ReadBytesPerSec, allDisksRates.WriteBytesPerSec),
                 DiskBadges = TakeBadges(_diskTraffic, elapsedSeconds),
                 VolumeBadges = TakeBadges(_volumeTraffic, elapsedSeconds)
             };
@@ -191,13 +216,71 @@ public sealed class IoMetricsAggregator
         {
             _processes.Clear();
             _history.Clear();
+            _allDisksTraffic.Clear();
             _diskTraffic.Clear();
             _volumeTraffic.Clear();
             _recentFileOwners.Clear();
             _lastSnapshotUtc = null;
+            _lastSnapshotTimestamp = null;
             _sessionCumulativeReadBytes = 0;
             _sessionCumulativeWriteBytes = 0;
             _totalCapturedEvents = 0;
+        }
+    }
+
+    private double ComputeElapsedSecondsLocked(DateTimeOffset nowUtc)
+    {
+        var (wallElapsed, rawElapsed) = MeasureIntervalsLocked(nowUtc);
+
+        // 墙钟发生回跳（NTP 校时）或长时间断档（休眠唤醒）时，先封存 1h/24h 未满历史槽位，防止时间倒流冻结曲线或混算唤醒前后流量
+        bool wallBackward = wallElapsed < 0;
+        bool longGap = wallElapsed > MaxNormalIntervalSeconds || rawElapsed > MaxNormalIntervalSeconds;
+        if (wallBackward || longGap)
+        {
+            _history.NotifyDiscontinuity();
+        }
+
+        if (longGap)
+        {
+            ClearCompletedWindowsLocked();
+            return DefaultIntervalSeconds;
+        }
+
+        // 防御 NTP 校时回跳或重复时间戳：回退为标准 1 秒步长，避免被夹紧到 0.1 秒导致 10 倍虚假峰值
+        if (!double.IsFinite(rawElapsed) || rawElapsed <= 0)
+        {
+            return DefaultIntervalSeconds;
+        }
+
+        return Math.Max(MinElapsedSeconds, rawElapsed);
+    }
+
+    private (double WallElapsed, double RawElapsed) MeasureIntervalsLocked(DateTimeOffset nowUtc)
+    {
+        double wallElapsed = _lastSnapshotUtc.HasValue
+            ? (nowUtc - _lastSnapshotUtc.Value).TotalSeconds
+            : double.NaN;
+
+        double rawElapsed = _monotonicClock is not null && _lastSnapshotTimestamp.HasValue
+            ? _monotonicClock.GetElapsedTime(_lastSnapshotTimestamp.Value).TotalSeconds
+            : wallElapsed;
+
+        _lastSnapshotUtc = nowUtc;
+        _lastSnapshotTimestamp = _monotonicClock?.GetTimestamp();
+        return (wallElapsed, rawElapsed);
+    }
+
+    private IEnumerable<RateWindow> EnumerateAllWindowsLocked() =>
+        _processes.Values.Select(static process => process.Window)
+            .Append(_allDisksTraffic)
+            .Concat(_diskTraffic.Values)
+            .Concat(_volumeTraffic.Values);
+
+    private void ClearCompletedWindowsLocked()
+    {
+        foreach (var window in EnumerateAllWindowsLocked())
+        {
+            window.ClearCompleted();
         }
     }
 
@@ -233,7 +316,7 @@ public sealed class IoMetricsAggregator
         return result != 0 ? result : b.CumulativeTotalBytes.CompareTo(a.CumulativeTotalBytes);
     }
 
-    /// <summary>普通进程的访问记入路径归属表；System (PID 4) 的缓存刷写则反查，与 ETW 层给出的线索比较后取更可信者。</summary>
+    /// <summary>普通进程的访问记入路径归属表；System (PID 4) 或未知 PID 的缓存刷写则反查，与 ETW 层给出的线索比较后取更可信者。</summary>
     private FileOwnerHint? CorrelateOwnerLocked(in DiskIoEvent ioEvent, string path, ProcessIdentity identity, FileOwnerHint? ownerHint)
     {
         // “<原始扇区>” 之类的占位说明不是真正的文件
@@ -242,7 +325,7 @@ public sealed class IoMetricsAggregator
             return ownerHint;
         }
 
-        if (identity.ProcessId == 4)
+        if (identity.ProcessId is 4 or < 0)
         {
             var pathHint = _recentFileOwners.Find(path, ioEvent.Operation, ioEvent.TimestampUtc);
             return FileOwnerHint.Choose(ioEvent.Operation, ownerHint, pathHint);

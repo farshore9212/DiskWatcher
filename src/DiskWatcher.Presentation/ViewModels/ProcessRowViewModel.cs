@@ -32,6 +32,7 @@ public sealed partial class ProcessRowViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(CanControlService))]
     [NotifyPropertyChangedFor(nameof(HasExecutablePath))]
     [NotifyPropertyChangedFor(nameof(HostSubtitle))]
+    [NotifyPropertyChangedFor(nameof(NameToolTip))]
     private ProcessIdentity _identity;
 
     [ObservableProperty]
@@ -73,6 +74,7 @@ public sealed partial class ProcessRowViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HostSubtitle))]
+    [NotifyPropertyChangedFor(nameof(NameToolTip))]
     private string _primaryFileOwnerHint = string.Empty;
 
     [ObservableProperty]
@@ -94,17 +96,23 @@ public sealed partial class ProcessRowViewModel : ObservableObject
     public string CategoryLabel => Identity.CategoryLabel;
     public string? ServiceName => Identity.ServiceName;
     public string? ServiceDisplayName => Identity.ServiceDisplayName;
-    public string? ExecutablePath => Identity.ExecutablePath;
-    public string? CommandLine => Identity.CommandLine;
+    public string? ExecutablePath => string.IsNullOrWhiteSpace(Identity.ExecutablePath) ? null : Identity.ExecutablePath;
+    public string? CommandLine => string.IsNullOrWhiteSpace(Identity.CommandLine) ? null : Identity.CommandLine;
     public string? FileDescription => Identity.FileDescription;
     public bool IsCriticalSystemProcess => Identity.IsCriticalSystemProcess;
 
     public string? SharedHostServices => Identity.SharedHostServices;
+    public string NameToolTip => string.IsNullOrEmpty(HostSubtitle) ? DisplayName : $"{DisplayName} {HostSubtitle}";
 
     public bool CanTerminateProcess => Identity.CanBeTerminated && ProcessId != Environment.ProcessId;
     public bool CanControlService => Category == ProcessCategory.WindowsService && !string.IsNullOrWhiteSpace(ServiceName);
-    public bool HasExecutablePath => !string.IsNullOrWhiteSpace(ExecutablePath);
-    public bool HasPrimaryFilePath => !string.IsNullOrWhiteSpace(PrimaryFilePath) && !PrimaryFilePath.Contains('<');
+    public bool HasExecutablePath => DiskWatcher.Core.Formatting.PathDisplay.IsNavigableFileSystemPath(ExecutablePath);
+    public bool HasPrimaryFilePath => DiskWatcher.Core.Formatting.PathDisplay.IsNavigableFileSystemPath(PrimaryFilePath);
+
+    /// <summary>打开中的详情弹窗引用计数，确保筛选隐藏或统计清零时仍与表内行保持单一实例同步。</summary>
+    internal int OpenDetailsCount { get; set; }
+
+    public bool IsDetailsOpen => OpenDetailsCount > 0;
 
     /// <summary>名称旁的补充说明；没有比名称更多的信息时为空。</summary>
     public string HostSubtitle
@@ -118,7 +126,7 @@ public sealed partial class ProcessRowViewModel : ObservableObject
                     : ProcessName;
             }
 
-            if (ProcessId == 4 && !string.IsNullOrWhiteSpace(PrimaryFileOwnerHint))
+            if (ProcessId is 4 or < 0 && !string.IsNullOrWhiteSpace(PrimaryFileOwnerHint))
             {
                 return $"关联：{PrimaryFileOwnerHint}";
             }
@@ -158,6 +166,33 @@ public sealed partial class ProcessRowViewModel : ObservableObject
 
         PrimaryFilePath = summary.PrimaryFilePath;
         PrimaryFileOwnerHint = summary.PrimaryFileOwnerHint ?? string.Empty;
+    }
+
+    /// <summary>当该行从当前快照中淘汰时将瞬时速率归零，保留历史累计量。</summary>
+    public void ApplyIdleTick()
+    {
+        ReadBytesPerSec = 0;
+        WriteBytesPerSec = 0;
+        TotalBytesPerSec = 0;
+        ReadIops = 0;
+        WriteIops = 0;
+        TotalIops = 0;
+        IsActiveInCurrentWindow = false;
+    }
+
+    /// <summary>统计清零或切换目标时同步清空打开中的详情弹窗累计数据与文件明细。</summary>
+    public void ResetForClear()
+    {
+        ApplyIdleTick();
+        CumulativeReadBytes = 0;
+        CumulativeWriteBytes = 0;
+        CumulativeTotalBytes = 0;
+        CumulativeOperations = 0;
+        AverageLatencyMs = 0;
+        PrimaryFilePath = string.Empty;
+        PrimaryFileOwnerHint = string.Empty;
+        _fileLookup.Clear();
+        ActiveFiles.Clear();
     }
 
     /// <summary>更新 ActiveFiles，仍在读写的文件保留原来的行。</summary>

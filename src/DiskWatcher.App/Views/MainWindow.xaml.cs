@@ -1,9 +1,11 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using DiskWatcher.App.Infrastructure;
 using DiskWatcher.Presentation;
@@ -15,8 +17,9 @@ namespace DiskWatcher.App.Views;
 public sealed partial class MainWindow : Window, IDisposable
 {
     private const int WM_DEVICECHANGE = 0x0219;
-    private const int DBT_DEVICEARRIVAL = 0x8000;
-    private const int DBT_DEVICEREMOVECOMPLETE = 0x8004;
+    private const long DBT_DEVICEARRIVAL = 0x8000;
+    private const long DBT_DEVICEREMOVECOMPLETE = 0x8004;
+    private const int SwRestore = 9;
     private const double DetailMinHeight = 104;
 
     private readonly MainViewModel _viewModel;
@@ -28,7 +31,11 @@ public sealed partial class MainWindow : Window, IDisposable
     private GridLength _detailHeight = new(1.25, GridUnitType.Star);
     private HwndSource? _hwndSource;
     private BackgroundMode? _background;
+    private bool _maximizeOnSourceInitialized;
     private bool _isExiting;
+    private bool _isClosed;
+    private bool _deferDetailPanelOpen;
+    private bool _detailPanelPendingOpen;
 
     public MainWindow(MainViewModel viewModel)
     {
@@ -37,27 +44,43 @@ public sealed partial class MainWindow : Window, IDisposable
         _viewModel = viewModel;
         DataContext = viewModel;
 
-        _hotPlugDebounceTimer = CreateTimer(TimeSpan.FromMilliseconds(800), async () => await _viewModel.RefreshDisksAsync());
+        _hotPlugDebounceTimer = CreateTimer(TimeSpan.FromMilliseconds(800), () => _ = _viewModel.RefreshDisksAsync());
         _pointerIdleTimer = CreateTimer(TimeSpan.FromSeconds(2.5), () => _viewModel.Processes.IsOrderHeld = false);
 
         viewModel.Actions.ConfirmAction = request => ConfirmDialog.Ask(this, request);
         viewModel.PickSaveCsvPath = PickSaveCsvPath;
-        viewModel.Actions.ShowProcessDetails = row => new ProcessDetailsDialog(row, viewModel.Actions) { Owner = this }.ShowDialog();
-        viewModel.ShowDiagnostics = (buffer, etwLost, queueDropped) =>
-            new DiagnosticsDialog(buffer, etwLost, queueDropped) { Owner = this }.ShowDialog();
+        viewModel.Actions.ShowProcessDetails = row =>
+        {
+            viewModel.Processes.NotifyDetailsOpened(row);
+            try
+            {
+                new ProcessDetailsDialog(row, viewModel.Actions) { Owner = this }.ShowDialog();
+            }
+            finally
+            {
+                viewModel.Processes.NotifyDetailsClosed(row);
+            }
+        };
+        viewModel.ShowDiagnostics = (buffer, getDropCounters) =>
+            new DiagnosticsDialog(buffer, getDropCounters) { Owner = this }.ShowDialog();
         viewModel.ShowAbout = () => new AboutDialog { Owner = this }.ShowDialog();
         viewModel.Actions.CopyToClipboard = ClipboardHelper.TrySetText;
         viewModel.ApplyTheme = ThemePalette.Apply;
 
         var preferences = PreferencesStore.Load();
         viewModel.ApplyPreferences(preferences);
-        WindowPlacementKeeper.Restore(this, preferences.Window);
+        _maximizeOnSourceInitialized = WindowPlacementKeeper.Restore(this, preferences.Window);
         _columnChoices = preferences.Columns?.ToDictionary() ?? [];
         _ = new ColumnChooser(ProcessesGrid, _columnChoices);
         _ = new ColumnChooser(LogsGrid, _columnChoices);
         foreach (var grid in new[] { ProcessesGrid, FilesGrid, LogsGrid })
         {
             _ = new GridKeyboardFocus(grid);
+        }
+
+        if (MoreButton.ContextMenu is { } moreMenu)
+        {
+            moreMenu.Closed += OnMoreMenuClosed;
         }
 
         viewModel.PropertyChanged += OnViewModelPropertyChanged;
@@ -84,15 +107,35 @@ public sealed partial class MainWindow : Window, IDisposable
             _hwndSource.AddHook(WndProc);
             _background = new BackgroundMode(this, _hwndSource, _viewModel, Exit);
         }
+
+        if (_maximizeOnSourceInitialized)
+        {
+            _maximizeOnSourceInitialized = false;
+            WindowState = WindowState.Maximized;
+        }
     }
 
     /// <summary>把窗口带到前台，无论它此刻是最小化还是隐藏在后台。</summary>
     public void BringToFront()
     {
+        if (_isClosed)
+        {
+            return;
+        }
+
         _background?.Restore();
         if (WindowState == WindowState.Minimized)
         {
-            WindowState = WindowState.Normal;
+            // 用 Win32 SW_RESTORE 还原最小化窗口，保留最小化前如果是最大化时的状态
+            IntPtr handle = new WindowInteropHelper(this).Handle;
+            if (handle != IntPtr.Zero)
+            {
+                ShowWindow(handle, SwRestore);
+            }
+            else
+            {
+                WindowState = WindowState.Normal;
+            }
         }
 
         Activate();
@@ -120,6 +163,14 @@ public sealed partial class MainWindow : Window, IDisposable
 
     protected override void OnClosed(EventArgs e)
     {
+        _isClosed = true;
+        _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        _viewModel.Processes.PropertyChanged -= OnProcessesPropertyChanged;
+        if (MoreButton.ContextMenu is { } moreMenu)
+        {
+            moreMenu.Closed -= OnMoreMenuClosed;
+        }
+
         _hotPlugDebounceTimer.Stop();
         _pointerIdleTimer.Stop();
         _hwndSource?.RemoveHook(WndProc);
@@ -127,14 +178,14 @@ public sealed partial class MainWindow : Window, IDisposable
         base.OnClosed(e);
     }
 
-    public void Dispose() => _background?.Dispose();
+    public void Dispose() => Interlocked.Exchange(ref _background, null)?.Dispose();
 
     /// <summary>
     /// 监听 Windows WM_DEVICECHANGE 消息，插拔 U 盘或移动硬盘后自动防抖刷新左侧硬盘列表。
     /// </summary>
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == WM_DEVICECHANGE && wParam.ToInt32() is DBT_DEVICEARRIVAL or DBT_DEVICEREMOVECOMPLETE)
+        if (msg == WM_DEVICECHANGE && wParam.ToInt64() is DBT_DEVICEARRIVAL or DBT_DEVICEREMOVECOMPLETE)
         {
             _hotPlugDebounceTimer.Stop();
             _hotPlugDebounceTimer.Start();
@@ -228,19 +279,23 @@ public sealed partial class MainWindow : Window, IDisposable
             return;
         }
 
-        switch (e.Key)
+        // 列头排序等控件上的 Enter/Delete 以及带修饰键的组合不得误触发行操作
+        bool isRowAction = Keyboard.Modifiers == ModifierKeys.None &&
+            (e.OriginalSource as DependencyObject).FindAncestor<DataGridRow>() is not null;
+
+        if (isRowAction && e.Key == Key.Enter)
         {
-            case Key.Enter:
-                _viewModel.Actions.OpenDetailsCommand.Execute(row);
-                e.Handled = true;
-                break;
-            case Key.Delete:
-                _viewModel.Actions.TerminateProcessCommand.Execute(row);
-                e.Handled = true;
-                break;
-            default:
-                CopyOnCtrlC(e, row.PrimaryFilePath);
-                break;
+            _viewModel.Actions.OpenDetailsCommand.Execute(row);
+            e.Handled = true;
+        }
+        else if (isRowAction && e.Key == Key.Delete)
+        {
+            _viewModel.Actions.TerminateProcessCommand.Execute(row);
+            e.Handled = true;
+        }
+        else
+        {
+            CopyOnCtrlC(e, row.PrimaryFilePath);
         }
     }
 
@@ -274,6 +329,7 @@ public sealed partial class MainWindow : Window, IDisposable
         bool wasOpen = DetailPanel.IsVisible;
         if (row is null)
         {
+            _detailPanelPendingOpen = false;
             if (wasOpen)
             {
                 _detailHeight = DetailRow.Height;
@@ -285,10 +341,16 @@ public sealed partial class MainWindow : Window, IDisposable
             return;
         }
 
-        // 只有系统进程代为写盘时才需要推测真正的来源
-        FileOwnerColumn.Visibility = row.ProcessId == 4 ? Visibility.Visible : Visibility.Collapsed;
+        // 只有系统进程或未知 PID 代为写盘时才需要推测真正的来源
+        FileOwnerColumn.Visibility = row.ProcessId is 4 or < 0 ? Visibility.Visible : Visibility.Collapsed;
         if (wasOpen)
         {
+            return;
+        }
+
+        if (_deferDetailPanelOpen)
+        {
+            _detailPanelPendingOpen = true;
             return;
         }
 
@@ -300,11 +362,22 @@ public sealed partial class MainWindow : Window, IDisposable
         // 列表变矮后，刚选中的行可能被挤出可视区
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
-            if (_viewModel.Processes.SelectedProcess is { } selected)
+            if (!_isClosed && _viewModel.Processes.SelectedProcess is { } selected)
             {
                 ProcessesGrid.ScrollIntoView(selected);
             }
         });
+    }
+
+    private void FlushPendingDetailPanel()
+    {
+        if (!_detailPanelPendingOpen || _isClosed)
+        {
+            return;
+        }
+
+        _detailPanelPendingOpen = false;
+        UpdateDetailPanel(_viewModel.Processes.SelectedProcess);
     }
 
     /// <summary>
@@ -350,10 +423,19 @@ public sealed partial class MainWindow : Window, IDisposable
     private void OnProcessesMenuOpened(object sender, RoutedEventArgs e)
     {
         _pointerIdleTimer.Stop();
+        _viewModel.Processes.IsContextMenuOpen = true;
         _viewModel.Processes.IsOrderHeld = true;
+        if (_detailPanelPendingOpen)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, FlushPendingDetailPanel);
+        }
     }
 
-    private void OnProcessesMenuClosed(object sender, RoutedEventArgs e) => _pointerIdleTimer.Start();
+    private void OnProcessesMenuClosed(object sender, RoutedEventArgs e)
+    {
+        _viewModel.Processes.IsContextMenuOpen = false;
+        _pointerIdleTimer.Start();
+    }
 
     private void OnProcessesGridMouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
@@ -367,14 +449,47 @@ public sealed partial class MainWindow : Window, IDisposable
 
     /// <summary>
     /// 右键点击表格未选中行时先选中该行，确保右键上下文菜单作用于光标所在行。
+    /// 首次右键点击 ProcessesGrid 且明细面板收起时，暂缓展开明细面板直至菜单打开或右键松开，
+    /// 避免表格瞬间变矮把鼠标下方的目标行挤走而导致右键菜单无法弹出。
     /// </summary>
     private void OnGridPreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (sender is DataGrid grid && (e.OriginalSource as DependencyObject).FindAncestor<DataGridRow>() is { } row)
         {
-            grid.SelectedItem = row.Item;
-            row.Focus();
+            bool deferDetail = ReferenceEquals(grid, ProcessesGrid) && !DetailPanel.IsVisible;
+            if (deferDetail)
+            {
+                _deferDetailPanelOpen = true;
+            }
+
+            try
+            {
+                grid.SelectedItem = row.Item;
+                row.Focus();
+            }
+            finally
+            {
+                _deferDetailPanelOpen = false;
+            }
         }
+    }
+
+    private void OnProcessesGridPreviewMouseRightButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_detailPanelPendingOpen)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, FlushPendingDetailPanel);
+        }
+    }
+
+    private void OnFilesGridContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if ((e.OriginalSource as DependencyObject).FindAncestor<DataGridRow>() is not null)
+        {
+            return;
+        }
+
+        e.Handled = e.CursorLeft >= 0 || FilesGrid.SelectedItem is null;
     }
 
     // ---------------------------------------------------------------- 其他
@@ -387,12 +502,26 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void OnMoreClick(object sender, RoutedEventArgs e)
     {
-        // 按钮贴着窗口右缘，菜单与它右对齐才不会伸出窗口之外
+        // 按钮贴着窗口右缘，菜单与它右对齐才不会伸出窗口之外；CustomPopupPlacementCallback 使用物理像素，需乘以当前 DPI 缩放
         var menu = MoreButton.ContextMenu!;
+        double shadowOffsetPx = 12 * VisualTreeHelper.GetDpi(MoreButton).DpiScaleX;
         menu.PlacementTarget = MoreButton;
         menu.Placement = PlacementMode.Custom;
-        menu.CustomPopupPlacementCallback = static (popup, target, _) =>
-            [new CustomPopupPlacement(new Point(target.Width - popup.Width + 12, target.Height), PopupPrimaryAxis.Horizontal)];
+        menu.CustomPopupPlacementCallback = (popup, target, _) =>
+            [new CustomPopupPlacement(new Point(target.Width - popup.Width + shadowOffsetPx, target.Height), PopupPrimaryAxis.Horizontal)];
         menu.IsOpen = true;
     }
+
+    private void OnMoreMenuClosed(object sender, RoutedEventArgs e)
+    {
+        if (sender is ContextMenu menu)
+        {
+            menu.Placement = PlacementMode.MousePoint;
+            menu.CustomPopupPlacementCallback = null;
+        }
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 }

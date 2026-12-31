@@ -18,9 +18,10 @@ public static class ThroughputTimeline
             return 0;
         }
 
-        var earliest = points[^1].TimestampUtc - TimeSpan.FromSeconds(window.Seconds);
+        var latest = points[^1].TimestampUtc;
+        var earliest = latest - TimeSpan.FromSeconds(window.Seconds);
         int start = points.Count - 1;
-        while (start > 0 && points[start - 1].TimestampUtc >= earliest)
+        while (start > 0 && points[start - 1].TimestampUtc >= earliest && points[start - 1].TimestampUtc <= latest)
         {
             start--;
         }
@@ -41,8 +42,14 @@ public static class ThroughputTimeline
         ArgumentNullException.ThrowIfNull(points);
         ArgumentNullException.ThrowIfNull(window);
         int end = start + 1;
-        while (end < points.Count && points[end].TimestampUtc - points[end - 1].TimestampUtc <= window.MaxContinuousGap)
+        while (end < points.Count)
         {
+            var gap = points[end].TimestampUtc - points[end - 1].TimestampUtc;
+            if (gap < TimeSpan.Zero || gap > window.MaxContinuousGap)
+            {
+                break;
+            }
+
             end++;
         }
 

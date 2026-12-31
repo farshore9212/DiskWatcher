@@ -108,13 +108,22 @@ public sealed class ServiceDependencyCoordinator
             : $"已成功重启 Windows 服务：{serviceName}，并恢复依赖它的服务：{string.Join("、", stopped)}。");
     }
 
-    /// <summary>依次停止依赖方与目标服务；失败时恢复已停止的服务并返回失败结果，成功时返回 null。</summary>
+    /// <summary>依次停止依赖方与目标服务；停止前先预检所有依赖服务均可停止，失败时恢复已停止的服务并返回失败结果，成功时返回 null。</summary>
     private ActionResult? TryStopAll(string serviceName, List<string> stoppedDependents)
     {
+        var dependents = GetActiveDependents(serviceName);
+        foreach (var dependent in dependents)
+        {
+            if (!_client.CanStop(dependent.ServiceName))
+            {
+                return new ActionResult(false, $"无法停止服务 {serviceName}：依赖它的受保护服务 {dependent.ServiceName} 不允许停止（CanStop = false）。");
+            }
+        }
+
         string current = serviceName;
         try
         {
-            foreach (var dependent in GetActiveDependents(serviceName))
+            foreach (var dependent in dependents)
             {
                 current = dependent.ServiceName;
                 _client.Stop(current);

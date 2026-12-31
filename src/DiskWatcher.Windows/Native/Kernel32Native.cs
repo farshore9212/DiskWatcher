@@ -11,7 +11,12 @@ internal static class Kernel32Native
     public const uint FILE_SHARE_DELETE = 0x00000004;
     public const uint OPEN_EXISTING = 3;
 
+    public const int ERROR_ACCESS_DENIED = 5;
+    public const int ERROR_INSUFFICIENT_BUFFER = 122;
     public const int ERROR_MORE_DATA = 234;
+
+    public const uint SEM_FAILCRITICALERRORS = 0x0001;
+    public const uint SEM_NOOPENFILEERRORBOX = 0x8000;
 
     public const uint IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = 0x00560000;
     public const uint IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400;
@@ -83,6 +88,22 @@ internal static class Kernel32Native
         uint nOutBufferSize,
         out uint lpBytesReturned,
         IntPtr lpOverlapped);
+
+    /// <summary>查询物理磁盘是否处于活动供电状态（不会唤醒已休眠停转的机械硬盘）。</summary>
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetDevicePowerState(
+        SafeFileHandle hDevice,
+        [MarshalAs(UnmanagedType.Bool)] out bool pfOn);
+
+    /// <summary>读取当前线程的错误模式标志位，以便按位叠加屏蔽弹窗而不破坏已有标志。</summary>
+    [DllImport("kernel32.dll")]
+    public static extern uint GetThreadErrorMode();
+
+    /// <summary>按线程临时屏蔽系统关键错误弹窗（如未插盘的读卡器或未就绪光驱）。</summary>
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetThreadErrorMode(uint dwNewMode, out uint lpOldMode);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern uint QueryDosDeviceW(
@@ -191,6 +212,24 @@ internal static class Kernel32Native
         SafeKernelHandle hProcess,
         IntPtr lpBaseAddress,
         out IntPtr lpBuffer,
+        nuint nSize,
+        out nuint lpNumberOfBytesRead);
+
+    [DllImport("kernel32.dll", EntryPoint = "ReadProcessMemory", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ReadProcessMemoryInt32(
+        SafeKernelHandle hProcess,
+        IntPtr lpBaseAddress,
+        out int lpBuffer,
+        nuint nSize,
+        out nuint lpNumberOfBytesRead);
+
+    [DllImport("kernel32.dll", EntryPoint = "ReadProcessMemory", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ReadProcessMemoryUInt32(
+        SafeKernelHandle hProcess,
+        IntPtr lpBaseAddress,
+        out uint lpBuffer,
         nuint nSize,
         out nuint lpNumberOfBytesRead);
 

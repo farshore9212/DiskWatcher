@@ -44,7 +44,15 @@ internal static class ThemePalette
         bool isDark = 0.299 * color.R + 0.587 * color.G + 0.114 * color.B < 128;
         SetBrush("ReadBrush", isDark ? 0x338CED : 0x257DE0);
         SetBrush("WriteBrush", isDark ? 0xE76624 : 0xE8641E);
-        SetBrush("ChartSurfaceBrush", isDark ? 0x2B2B2B : 0xFDFDFD);
+        if (SystemParameters.HighContrast)
+        {
+            SetBrush("ChartSurfaceBrush", color);
+        }
+        else
+        {
+            SetBrush("ChartSurfaceBrush", isDark ? 0x2B2B2B : 0xFDFDFD);
+        }
+
         UpdateTextColors(useOpaque: !isDark && !SystemParameters.HighContrast);
     }
 
@@ -66,9 +74,12 @@ internal static class ThemePalette
         }
     }
 
-    private static void SetBrush(string key, int rgb)
+    private static void SetBrush(string key, int rgb) =>
+        SetBrush(key, Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+
+    private static void SetBrush(string key, Color color)
     {
-        var brush = new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+        var brush = new SolidColorBrush(color);
         brush.Freeze();
         Application.Current.Resources[key] = brush;
     }

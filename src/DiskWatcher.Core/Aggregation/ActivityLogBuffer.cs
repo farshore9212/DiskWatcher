@@ -97,5 +97,5 @@ public sealed class ActivityLogBuffer(int capacity = 10_000)
         entry.FilePath.Contains(search, StringComparison.OrdinalIgnoreCase) ||
         entry.DriveOrDisk.Contains(search, StringComparison.OrdinalIgnoreCase) ||
         (entry.ServiceName?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false) ||
-        entry.ProcessId.ToString(CultureInfo.InvariantCulture).Contains(search, StringComparison.Ordinal);
+        (entry.ProcessId >= 0 && entry.ProcessId.ToString(CultureInfo.InvariantCulture).Contains(search, StringComparison.Ordinal));
 }

@@ -148,4 +148,22 @@ public sealed class ServiceDependencyCoordinatorTests
         Assert.False(coordinator.Restart("Base").Success);
         Assert.Empty(services.Log);
     }
+
+    [Fact]
+    public void ProtectedDependent_AbortsBeforeStoppingAnyService()
+    {
+        var services = CreateChain();
+        services.Protected.Add("Mid");
+        var coordinator = new ServiceDependencyCoordinator(services);
+
+        var stopResult = coordinator.Stop("Base");
+        var restartResult = coordinator.Restart("Base");
+
+        Assert.False(stopResult.Success);
+        Assert.Contains("Mid", stopResult.Message);
+        Assert.False(restartResult.Success);
+        Assert.Contains("Mid", restartResult.Message);
+        // 前置校验发现不可停止的依赖服务时，连外层 Leaf 也不应被提前停止
+        Assert.Empty(services.Log);
+    }
 }

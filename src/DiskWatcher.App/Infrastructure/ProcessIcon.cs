@@ -39,8 +39,17 @@ public static class ProcessIcon
             Cache.Clear();
         }
 
-        // 程序可能位于响应缓慢的网络盘，必须在后台读取
-        var source = await Cache.GetOrAdd(path, static p => Task.Run(ImageSource? () => Load(p)));
+        ImageSource? source;
+        try
+        {
+            // 程序可能位于响应缓慢的网络盘，必须在后台读取
+            source = await Cache.GetOrAdd(path, static p => Task.Run(ImageSource? () => Load(p)));
+        }
+        catch
+        {
+            Cache.TryRemove(path, out _);
+            return;
+        }
 
         // 行容器会被回收复用，等待期间可能已改为显示另一个进程
         if (GetPath(image) == path)
@@ -52,24 +61,27 @@ public static class ProcessIcon
     private static BitmapSource? Load(string path)
     {
         var handles = new IntPtr[1];
-        if (PrivateExtractIcons(path, 0, IconPixels, IconPixels, handles, null, 1, 0) != 1 || handles[0] == IntPtr.Zero)
-        {
-            return null;
-        }
-
         try
         {
+            if (PrivateExtractIcons(path, 0, IconPixels, IconPixels, handles, null, 1, 0) != 1 || handles[0] == IntPtr.Zero)
+            {
+                return null;
+            }
+
             var source = Imaging.CreateBitmapSourceFromHIcon(handles[0], Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
             source.Freeze();
             return source;
         }
-        catch (Exception ex) when (ex is COMException or ArgumentException)
+        catch
         {
             return null;
         }
         finally
         {
-            DestroyIcon(handles[0]);
+            if (handles[0] != IntPtr.Zero)
+            {
+                DestroyIcon(handles[0]);
+            }
         }
     }
 

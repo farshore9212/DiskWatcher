@@ -46,6 +46,9 @@ public interface IProcessMetadataResolver
     void NotifyProcessStopped(int processId);
     void NotifyThreadStopped(int threadId);
     void RefreshServiceCatalog();
+
+    /// <summary>监控会话从停止态重新启动时清理易失的进程/线程/PPL 负缓存，防止暂停期间 PID 复用导致旧身份残留。</summary>
+    void ResetVolatileCaches() { }
 }
 
 /// <summary>

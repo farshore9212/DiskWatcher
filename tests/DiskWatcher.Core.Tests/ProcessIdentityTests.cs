@@ -43,4 +43,22 @@ public sealed class ProcessIdentityTests
         Assert.Equal("Spooler (PID 123)", identity.DisplayNameWithId());
         Assert.Equal("PID 123", identity.ProcessNameWithId());
     }
+
+    [Fact]
+    public void NegativeUnknownPid_DoesNotRenderMinusOneOrCollideWithIdle()
+    {
+        var unknown = new ProcessIdentity
+        {
+            ProcessId = -1,
+            ProcessName = "System / 未知进程",
+            Category = ProcessCategory.SystemKernel,
+            IsCriticalSystemProcess = true
+        };
+
+        Assert.Equal("System / 未知进程", unknown.DisplayName);
+        Assert.Equal("System / 未知进程", unknown.DisplayNameWithId());
+        Assert.Equal("System / 未知进程 (仅见读取)", unknown.DisplayNameWithId("仅见读取"));
+        Assert.Equal("未知 / 已退出进程", ProcessIdentity.PlaceholderName(-1));
+        Assert.False(unknown.CanBeTerminated);
+    }
 }

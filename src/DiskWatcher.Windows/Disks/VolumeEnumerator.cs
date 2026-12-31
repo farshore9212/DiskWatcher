@@ -11,13 +11,13 @@ internal sealed class VolumeEnumerator(IDiagnosticsSink? diagnostics)
     private const string VolumePathPrefix = @"\\?\";
     private const int MaxExtentsPerVolume = 1024;
 
-    public List<VolumeInfo> Enumerate()
+    public List<VolumeInfo> Enumerate(HashSet<int> sleepingDisks, IReadOnlySet<int> probedDisks)
     {
-        var volumes = EnumerateByVolumeName();
-        return volumes.Count > 0 ? volumes : EnumerateByDriveLetter();
+        var volumes = EnumerateByVolumeName(sleepingDisks, probedDisks);
+        return volumes.Count > 0 ? volumes : EnumerateByDriveLetter(sleepingDisks, probedDisks);
     }
 
-    private List<VolumeInfo> EnumerateByVolumeName()
+    private List<VolumeInfo> EnumerateByVolumeName(HashSet<int> sleepingDisks, IReadOnlySet<int> probedDisks)
     {
         var volumes = new List<VolumeInfo>();
         var name = new char[260];
@@ -34,7 +34,7 @@ internal sealed class VolumeEnumerator(IDiagnosticsSink? diagnostics)
             string root = NativeString.ReadTerminated(name);
             string devicePath = root.TrimEnd('\\');
             string dosName = devicePath.StartsWith(VolumePathPrefix, StringComparison.Ordinal) ? devicePath[VolumePathPrefix.Length..] : devicePath;
-            if (IsSupported(root) && TryDescribe(root, devicePath, dosName, QueryMountPaths(root)) is { } volume)
+            if (TryDescribe(root, devicePath, dosName, root, QueryMountPaths(root), sleepingDisks, probedDisks) is { } volume)
             {
                 volumes.Add(volume);
             }
@@ -44,7 +44,7 @@ internal sealed class VolumeEnumerator(IDiagnosticsSink? diagnostics)
         return volumes;
     }
 
-    private static List<VolumeInfo> EnumerateByDriveLetter()
+    private static List<VolumeInfo> EnumerateByDriveLetter(HashSet<int> sleepingDisks, IReadOnlySet<int> probedDisks)
     {
         var volumes = new List<VolumeInfo>();
         var buffer = new char[512];
@@ -52,7 +52,7 @@ internal sealed class VolumeEnumerator(IDiagnosticsSink? diagnostics)
         foreach (string root in NativeString.ReadList(buffer.AsSpan(0, (int)Math.Min(length, (uint)buffer.Length))))
         {
             string driveLetter = root.TrimEnd('\\');
-            if (IsSupported(root) && TryDescribe(root, $@"\\.\{driveLetter}", driveLetter, [root]) is { } volume)
+            if (TryDescribe(root, $@"\\.\{driveLetter}", driveLetter, string.Empty, [root], sleepingDisks, probedDisks) is { } volume)
             {
                 volumes.Add(volume);
             }
@@ -65,19 +65,41 @@ internal sealed class VolumeEnumerator(IDiagnosticsSink? diagnostics)
         Kernel32Native.GetDriveTypeW(root) is Kernel32Native.DRIVE_FIXED or Kernel32Native.DRIVE_REMOVABLE or Kernel32Native.DRIVE_RAMDISK;
 
     /// <returns>既没有挂载位置、也不占用任何硬盘区段时返回 null，例如没有插卡的读卡器。</returns>
-    private static VolumeInfo? TryDescribe(string root, string devicePath, string dosName, string[] mountPaths)
+    private static VolumeInfo? TryDescribe(
+        string root,
+        string devicePath,
+        string dosName,
+        string volumeGuidPath,
+        string[] mountPaths,
+        HashSet<int> sleepingDisks,
+        IReadOnlySet<int> probedDisks)
     {
+        // 先用零权限查询区段，再判断是否落在休眠盘上，绝不在检查休眠前调用可能触发文件系统挂载的 GetDriveTypeW
         var extents = QueryExtents(devicePath);
         if (extents.Count == 0 && mountPaths.Length == 0)
         {
             return null;
         }
 
-        // 没有挂载点的卷不去查询空间，避免触碰休眠或 BitLocker 锁定的卷
-        var (label, fileSystem) = QueryLabels(root);
-        var (totalBytes, freeBytes) = mountPaths.Length > 0
-            ? QuerySpace(mountPaths[0])
-            : (extents.Sum(static extent => extent.ExtentLength), 0L);
+        bool isSleeping = IsOnSleepingDisk(extents, sleepingDisks, probedDisks);
+        if (!isSleeping && mountPaths.Length > 0 && !IsSupported(root))
+        {
+            return null;
+        }
+
+        // 未挂载卷（如恢复/EFI 分区）或所在物理盘正处于休眠状态时，绝不调用 GetVolumeInformationW / GetDiskFreeSpaceExW，避免惊醒停转机械盘
+        bool safeToQueryFileSystem = mountPaths.Length > 0 && !isSleeping;
+        var (label, fileSystem) = safeToQueryFileSystem ? QueryLabels(root) : (string.Empty, string.Empty);
+
+        long extentBytes = extents.Sum(static extent => extent.ExtentLength);
+        long totalBytes = extentBytes;
+        long freeBytes = 0;
+        bool spaceKnown = safeToQueryFileSystem && TryQuerySpace(mountPaths[0], out totalBytes, out freeBytes);
+        if (!spaceKnown)
+        {
+            totalBytes = extentBytes;
+            freeBytes = 0;
+        }
 
         return new VolumeInfo
         {
@@ -86,10 +108,32 @@ internal sealed class VolumeEnumerator(IDiagnosticsSink? diagnostics)
             VolumeLabel = label,
             FileSystem = fileSystem,
             NtDevicePath = QueryNtDevicePath(dosName),
+            VolumeGuidPath = volumeGuidPath,
             TotalSizeBytes = totalBytes,
             FreeSpaceBytes = freeBytes,
+            IsSpaceKnown = spaceKnown,
             Extents = extents
         };
+    }
+
+    private static bool IsOnSleepingDisk(List<DiskExtent> extents, HashSet<int> sleepingDisks, IReadOnlySet<int> probedDisks)
+    {
+        for (int i = 0; i < extents.Count; i++)
+        {
+            int diskNumber = extents[i].DiskNumber;
+            if (sleepingDisks.Contains(diskNumber))
+            {
+                return true;
+            }
+
+            if (!probedDisks.Contains(diskNumber) && PhysicalDiskProbe.IsDiskSleeping(diskNumber))
+            {
+                sleepingDisks.Add(diskNumber);
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string[] QueryMountPaths(string root)
@@ -130,10 +174,19 @@ internal sealed class VolumeEnumerator(IDiagnosticsSink? diagnostics)
             : (string.Empty, string.Empty);
     }
 
-    private static (long TotalBytes, long FreeBytes) QuerySpace(string root) =>
-        Kernel32Native.GetDiskFreeSpaceExW(root, out _, out ulong total, out ulong free)
-            ? ((long)Math.Min(total, long.MaxValue), (long)Math.Min(free, long.MaxValue))
-            : (0, 0);
+    private static bool TryQuerySpace(string root, out long totalBytes, out long freeBytes)
+    {
+        if (Kernel32Native.GetDiskFreeSpaceExW(root, out _, out ulong total, out ulong free))
+        {
+            totalBytes = (long)Math.Min(total, long.MaxValue);
+            freeBytes = (long)Math.Min(free, long.MaxValue);
+            return true;
+        }
+
+        totalBytes = 0;
+        freeBytes = 0;
+        return false;
+    }
 
     /// <summary>查询卷占用的物理区段（VOLUME_DISK_EXTENTS：4 字节数量，对齐到 8 字节后是 DISK_EXTENT 数组）。</summary>
     private static List<DiskExtent> QueryExtents(string devicePath)
@@ -155,7 +208,8 @@ internal sealed class VolumeEnumerator(IDiagnosticsSink? diagnostics)
                 return ReadExtents(buffer.AsSpan(0, length));
             }
 
-            if (Marshal.GetLastWin32Error() != Kernel32Native.ERROR_MORE_DATA)
+            int error = Marshal.GetLastWin32Error();
+            if (error is not (Kernel32Native.ERROR_MORE_DATA or Kernel32Native.ERROR_INSUFFICIENT_BUFFER))
             {
                 break;
             }

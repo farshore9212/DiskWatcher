@@ -19,6 +19,7 @@ public sealed partial class MonitoringSessionViewModel : ObservableObject, IDisp
 
     /// <summary>自动恢复期间最近一次失败的原因；全部尝试失败后才展示，避免横幅反复闪现。</summary>
     private string? _pendingFailure;
+    private volatile bool _disposed;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(Caption))]
@@ -82,6 +83,11 @@ public sealed partial class MonitoringSessionViewModel : ObservableObject, IDisp
 
     public Task StartAsync()
     {
+        if (_disposed)
+        {
+            return Task.CompletedTask;
+        }
+
         EndRecovery();
         return ChangeAsync("正在启动监控...", async () =>
         {
@@ -90,20 +96,31 @@ public sealed partial class MonitoringSessionViewModel : ObservableObject, IDisp
         });
     }
 
-    private Task StopAsync() => ChangeAsync("正在暂停监控...", () => _engine.StopAsync());
+    private Task StopAsync() => _disposed
+        ? Task.CompletedTask
+        : ChangeAsync("正在暂停监控...", () => _engine.StopAsync());
 
-    partial void OnSourceChanged(IoEventSource value) => _ = SwitchSourceAsync(value);
+    partial void OnSourceChanged(IoEventSource value)
+    {
+        if (!_disposed)
+        {
+            _ = SwitchSourceAsync(value);
+        }
+    }
 
     private Task SwitchSourceAsync(IoEventSource source) => ChangeAsync("正在切换监控模式...", async () =>
     {
         await _engine.SetIoSourceAsync(source);
-        SourceSwitched?.Invoke();
+        if (!_disposed)
+        {
+            SourceSwitched?.Invoke();
+        }
     });
 
     /// <summary>执行一次会话变更：会话操作在后台线程运行，结束后按引擎的实际状态同步界面。</summary>
     private async Task ChangeAsync(string progress, Func<Task> change)
     {
-        if (IsChanging)
+        if (_disposed || IsChanging)
         {
             return;
         }
@@ -118,50 +135,87 @@ public sealed partial class MonitoringSessionViewModel : ObservableObject, IDisp
         }
         catch (Exception ex)
         {
-            _diagnostics.Log(DiagnosticSeverity.Error, "Engine", $"变更监控会话失败：{ex}");
-            ReportFailure($"变更监控会话失败：{ex.Message}");
+            if (!_disposed)
+            {
+                _diagnostics.Log(DiagnosticSeverity.Error, "Engine", $"变更监控会话失败：{ex}");
+                ReportFailure($"变更监控会话失败：{ex.Message}");
+            }
         }
         finally
         {
-            IsChanging = false;
-            IsMonitoring = _engine.IsRunning;
+            if (!_disposed)
+            {
+                IsChanging = false;
+                IsMonitoring = _engine.IsRunning;
+            }
         }
 
         // 会话变更期间用户又选了另一种模式：补做一次切换，保证界面与引擎一致
-        if (succeeded && Source != _engine.ActiveSource)
+        if (!_disposed && succeeded && Source != _engine.ActiveSource)
         {
             await SwitchSourceAsync(Source);
         }
     }
 
     /// <summary>启动失败。引擎在后台线程上通知。</summary>
-    private void OnStartFailed(string reason) => _uiScheduler.Post(() =>
+    private void OnStartFailed(string reason)
     {
-        ReportFailure(reason);
-        IsMonitoring = _engine.IsRunning;
-    });
-
-    /// <summary>会话在运行中被外部停止。引擎在后台线程上通知。</summary>
-    private void OnInterrupted(string reason) => _uiScheduler.Post(() =>
-    {
-        IsMonitoring = _engine.IsRunning;
-        if (IsMonitoring)
+        if (_disposed)
         {
             return;
         }
 
-        _pendingFailure = reason;
-        IsRecovering = _recovery.TryBegin();
-        if (!IsRecovering)
+        _uiScheduler.Post(() =>
         {
-            ErrorMessage = "监控在短时间内多次被其他程序停止，已不再自动恢复。请先关闭正在使用磁盘监控会话的其他工具。";
+            if (_disposed)
+            {
+                return;
+            }
+
+            ReportFailure(reason);
+            IsMonitoring = _engine.IsRunning;
+        });
+    }
+
+    /// <summary>会话在运行中被外部停止。引擎在后台线程上通知。</summary>
+    private void OnInterrupted(string reason)
+    {
+        if (_disposed)
+        {
+            return;
         }
-    });
+
+        _uiScheduler.Post(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            IsMonitoring = _engine.IsRunning;
+            if (IsMonitoring)
+            {
+                return;
+            }
+
+            _pendingFailure = reason;
+            IsRecovering = _recovery.TryBegin();
+            if (!IsRecovering)
+            {
+                ErrorMessage = "监控在短时间内多次被其他程序停止，已不再自动恢复。请先关闭正在使用磁盘监控会话的其他工具。";
+            }
+        });
+    }
 
     private async Task<bool> TryRecoverAsync()
     {
+        if (_disposed)
+        {
+            return false;
+        }
+
         await ChangeAsync("正在恢复监控...", () => _engine.StartAsync());
-        if (!IsMonitoring)
+        if (_disposed || !IsMonitoring)
         {
             return false;
         }
@@ -173,6 +227,11 @@ public sealed partial class MonitoringSessionViewModel : ObservableObject, IDisp
 
     private void OnRecoveryAbandoned()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         ErrorMessage = _pendingFailure;
         EndRecovery();
     }
@@ -198,6 +257,7 @@ public sealed partial class MonitoringSessionViewModel : ObservableObject, IDisp
 
     public void Dispose()
     {
+        _disposed = true;
         _recovery.Cancel();
         _engine.MonitorError -= OnStartFailed;
         _engine.MonitorStoppedUnexpectedly -= OnInterrupted;

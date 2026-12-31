@@ -91,4 +91,59 @@ public sealed class IoEventPipelineTests
 
         Assert.False(pipeline.IsConsuming);
     }
+
+    [Fact]
+    public async Task ControlActions_RunInFifoOrderOnConsumerThread_AndAreNotLostOrCountedAsDroppedWhenFull()
+    {
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var log = new ConcurrentQueue<string>();
+
+        using var pipeline = new IoEventPipeline(
+            capacity: 2,
+            (in DiskIoEvent ioEvent, int _) =>
+            {
+                started.Set();
+                release.Wait();
+                log.Enqueue($"io:{ioEvent.ProcessId}");
+            },
+            _ => { });
+
+        pipeline.Enqueue(SampleData.CreateEvent(1), 0);
+        Assert.True(started.Wait(Timeout));
+
+        int controlExecuted = 0;
+        int producerThreadId = Environment.CurrentManagedThreadId;
+        int controlThreadId = -1;
+        pipeline.EnqueueControl(() =>
+        {
+            controlThreadId = Environment.CurrentManagedThreadId;
+            Interlocked.Increment(ref controlExecuted);
+            log.Enqueue("ctrl");
+        });
+        pipeline.Enqueue(SampleData.CreateEvent(2), 0);
+        pipeline.Enqueue(SampleData.CreateEvent(3), 0); // 容量已满，控制动作改由独立有序队列由消费线程执行
+
+        // 绝不能在生产者线程上内联执行控制动作
+        Assert.Equal(0, Volatile.Read(ref controlExecuted));
+        Assert.Equal(0, pipeline.DroppedEvents);
+
+        release.Set();
+        Assert.True(await pipeline.DrainAsync(Timeout));
+        Assert.Equal(1, Volatile.Read(ref controlExecuted));
+        Assert.NotEqual(producerThreadId, controlThreadId);
+        Assert.Equal(["io:1", "ctrl", "io:2", "io:3"], log);
+    }
+
+    [Fact]
+    public void DoubleDispose_IsIdempotent_AndIgnoresLateControlActions()
+    {
+        var pipeline = new IoEventPipeline(capacity: 4, (in DiskIoEvent _, int _) => { }, _ => { });
+        pipeline.Dispose();
+        pipeline.Dispose();
+
+        bool executed = false;
+        pipeline.EnqueueControl(() => executed = true);
+        Assert.False(executed);
+    }
 }

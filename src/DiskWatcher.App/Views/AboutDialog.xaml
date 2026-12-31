@@ -10,7 +10,11 @@
         WindowStartupLocation="CenterOwner">
     <StackPanel Margin="24,20">
         <DockPanel Margin="0,0,0,18">
-            <Image Source="pack://application:,,,/Assets/DiskWatcher.ico" Width="36" Height="36" Margin="0,0,14,0" />
+            <Image Source="pack://application:,,,/Assets/DiskWatcherLogo.png"
+                   Width="36"
+                   Height="36"
+                   Margin="0,0,14,0"
+                   RenderOptions.BitmapScalingMode="HighQuality" />
             <StackPanel VerticalAlignment="Center">
                 <TextBlock Text="DiskWatcher" Style="{StaticResource TitleText}" FontSize="18" />
                 <TextBlock x:Name="VersionText" Style="{StaticResource SecondaryText}" />
@@ -27,7 +31,7 @@
             <ItemsControl.ItemTemplate>
                 <DataTemplate>
                     <DockPanel Margin="0,4,16,4">
-                        <TextBlock Text="{Binding Key}" Width="64" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Text="{Binding Key}" Width="76" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                         <TextBlock Text="{Binding Value}" TextWrapping="Wrap" />
                     </DockPanel>
                 </DataTemplate>

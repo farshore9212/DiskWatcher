@@ -96,9 +96,28 @@ public sealed class ProcessRowTests
     [Theory]
     [InlineData(@"C:\data.bin", true)]
     [InlineData("<原始扇区 / 文件系统元数据>", false)]
+    [InlineData(@"\Device\HarddiskVolume3\data.bin", false)]
+    [InlineData(@"\??\C:\data.bin", false)]
+    [InlineData(@"\\?\Volume{11111111-2222-3333-4444-555555555555}\data.bin", false)]
     [InlineData("", false)]
     public void OnlyRealPaths_CanBeOpened(string path, bool expected) =>
         Assert.Equal(expected, new ProcessRowViewModel(Summarize(App) with { PrimaryFilePath = path }).HasPrimaryFilePath);
+
+    [Fact]
+    public void ApplyIdleTick_ZerosInstantRatesWhileKeepingTotals()
+    {
+        var row = new ProcessRowViewModel(Summarize(App) with { ReadBytesPerSec = 500, WriteBytesPerSec = 800, ReadIops = 4, WriteIops = 6 });
+
+        row.ApplyIdleTick();
+
+        Assert.Equal(0, row.ReadBytesPerSec);
+        Assert.Equal(0, row.WriteBytesPerSec);
+        Assert.Equal(0, row.TotalBytesPerSec);
+        Assert.Equal(0, row.TotalIops);
+        Assert.False(row.IsActiveInCurrentWindow);
+        Assert.Equal(100, row.CumulativeReadBytes);
+        Assert.Equal(200, row.CumulativeWriteBytes);
+    }
 
     [Fact]
     public void FileRows_AreReusedWhileTheFileIsStillActive()

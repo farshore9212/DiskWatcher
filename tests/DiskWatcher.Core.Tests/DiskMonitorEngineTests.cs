@@ -236,4 +236,83 @@ public sealed class DiskMonitorEngineTests
 
         Assert.Equal("示例工具", Assert.Single(engine.TakeSnapshot(DateTimeOffset.UtcNow).Processes).Identity.FileDescription);
     }
+
+    [Fact]
+    public async Task ProcessLifecycleNotifications_ExecuteInFifoOrderAfterPriorIoEvents()
+    {
+        var monitor = new FakeMonitor();
+        using var gate = new ManualResetEventSlim();
+        var sequence = new List<string>();
+        var resolver = new OrderingResolver(gate, sequence);
+
+        using var engine = new DiskMonitorEngine(
+            monitor,
+            resolver,
+            aggregator: new IoMetricsAggregator(smoothingWindowSlots: 1),
+            selfProcessId: 9999);
+        engine.UpdateTopology([SampleData.CreateDisk()]);
+        Assert.True(engine.Start());
+
+        monitor.Emit(SampleData.CreateEvent(100));
+        monitor.EmitProcessStop(100);
+        monitor.EmitProcessStart(new ProcessStartRecord(100, 1, "reused.exe", null, null, DateTimeOffset.UtcNow));
+        monitor.Emit(SampleData.CreateEvent(100));
+
+        gate.Set();
+        Assert.True(await engine.DrainAsync(DrainTimeout));
+
+        Assert.Equal(["resolve:100", "stop:100", "start:100", "resolve:100"], sequence);
+    }
+
+    [Fact]
+    public async Task Engine_IgnoresSelfIo_EvenWhenRawEventHadNegativePidResolvedViaThread()
+    {
+        var monitor = new FakeMonitor();
+        var resolver = new FakeResolver { OnResolve = _ => FakeResolver.CreateIdentity(9999) };
+        using var engine = CreateStartedEngine(monitor, resolver);
+
+        monitor.Emit(SampleData.CreateEvent(processId: -1));
+        Assert.True(await engine.DrainAsync(DrainTimeout));
+
+        Assert.Empty(engine.TakeSnapshot(DateTimeOffset.UtcNow).Processes);
+    }
+
+    private sealed class OrderingResolver(ManualResetEventSlim gate, List<string> sequence) : DiskWatcher.Core.Interfaces.IProcessMetadataResolver
+    {
+        public event Action<string, string>? FileDescriptionResolved
+        {
+            add { }
+            remove { }
+        }
+
+        public ProcessIdentity Resolve(int processId, int threadId)
+        {
+            gate.Wait();
+            lock (sequence)
+            {
+                sequence.Add($"resolve:{processId}");
+            }
+
+            return FakeResolver.CreateIdentity(processId);
+        }
+
+        public void NotifyProcessStarted(ProcessStartRecord process)
+        {
+            lock (sequence)
+            {
+                sequence.Add($"start:{process.ProcessId}");
+            }
+        }
+
+        public void NotifyProcessStopped(int processId)
+        {
+            lock (sequence)
+            {
+                sequence.Add($"stop:{processId}");
+            }
+        }
+
+        public void NotifyThreadStopped(int threadId) { }
+        public void RefreshServiceCatalog() { }
+    }
 }

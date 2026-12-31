@@ -338,4 +338,89 @@ public sealed class IoMetricsAggregatorTests
         Assert.Equal(6_000_000, snap.SessionCumulativeWriteBytes);
         Assert.Equal(2, snap.History.Count);
     }
+
+    [Fact]
+    public void TakeSnapshot_GuardsAgainstBackwardNtpStepAndSleepGap()
+    {
+        var aggregator = new IoMetricsAggregator(smoothingWindowSlots: 2);
+        aggregator.BeginMeasurement(T0);
+        Record(aggregator, Identity(100), IoOperation.Write, bytes: 1_000_000);
+        var snap1 = aggregator.TakeSnapshot(T0.AddSeconds(1));
+        Assert.Equal(1_000_000, snap1.TotalWriteBytesPerSec, tolerance: 1);
+
+        // NTP 校时回跳 30 秒：不应夹紧到 0.1s 造成 10 倍虚假峰值，而应回退到标准 1 秒步长
+        Record(aggregator, Identity(100), IoOperation.Write, bytes: 1_000_000);
+        var snapBackward = aggregator.TakeSnapshot(T0.AddSeconds(-29));
+        Assert.Equal(1_000_000, snapBackward.TotalWriteBytesPerSec, tolerance: 1);
+
+        // 模拟电脑休眠 2 小时后唤醒：清空旧槽位但保留当前 Pending，不被 7200 秒稀释
+        Record(aggregator, Identity(100), IoOperation.Write, bytes: 2_000_000);
+        var snapWake = aggregator.TakeSnapshot(T0.AddHours(2));
+        Assert.Equal(2_000_000, snapWake.TotalWriteBytesPerSec, tolerance: 1);
+    }
+
+    [Fact]
+    public void RecordSidebarTraffic_UpdatesAllSpannedDisksAndVirtualVolumeGroupOnlyWhenMapped()
+    {
+        var aggregator = new IoMetricsAggregator(smoothingWindowSlots: 1);
+        var spannedMatch = new DiskMatchResult(true, 1, "P:", @"\Device\HarddiskVolume9", @"P:\data.bin", SpannedDiskNumbers: [1, 2]);
+        var virtualMatch = new DiskMatchResult(true, -1, "R:", @"\Device\ImDisk0", @"R:\cache.tmp");
+        var unmappedMatch = new DiskMatchResult(false, -1, null, null, "<未知路径>");
+
+        aggregator.RecordSidebarTraffic(in spannedMatch, IoOperation.Write, 4096);
+        aggregator.RecordSidebarTraffic(in virtualMatch, IoOperation.Read, 8192);
+        aggregator.RecordSidebarTraffic(in unmappedMatch, IoOperation.Read, 16384);
+
+        var snap = aggregator.TakeSnapshot(T0.AddSeconds(1));
+        Assert.Equal(4096, snap.DiskBadges[1].WriteBytesPerSec, tolerance: 1);
+        Assert.Equal(4096, snap.DiskBadges[2].WriteBytesPerSec, tolerance: 1);
+        Assert.Equal(8192, snap.DiskBadges[-1].ReadBytesPerSec, tolerance: 1);
+        Assert.Equal(8192, snap.VolumeBadges["R:"].ReadBytesPerSec, tolerance: 1);
+        // 跨盘卷不应在“全部硬盘”徽标里按盘数重复累加，且未映射事件不计入
+        Assert.Equal(4096, snap.AllDisksBadge.WriteBytesPerSec, tolerance: 1);
+        Assert.Equal(8192, snap.AllDisksBadge.ReadBytesPerSec, tolerance: 1);
+    }
+
+    [Fact]
+    public void TakeSnapshot_WithMonotonicClock_SealsCoarseHistoryOnNtpRollbackAndSleepGap()
+    {
+        var clock = new FakeMonotonicTimeProvider();
+        var aggregator = new IoMetricsAggregator(smoothingWindowSlots: 1, monotonicClock: clock);
+        aggregator.BeginMeasurement(T0);
+
+        Record(aggregator, Identity(100), IoOperation.Write, bytes: 1_000_000);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var beforeRollback = aggregator.TakeSnapshot(T0.AddSeconds(1));
+        Assert.Empty(beforeRollback.LastHour); // 1h 桶满 10s 才输出
+        Assert.Single(beforeRollback.LastDay); // 24h 实时发布未满槽位
+
+        // NTP 将墙钟向后回拨 2 分钟，但单调时钟只前进了 1 秒：未满槽位应立即封存，新采样开启新槽位而非冻结曲线
+        Record(aggregator, Identity(100), IoOperation.Write, bytes: 2_000_000);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var afterRollback = aggregator.TakeSnapshot(T0.AddMinutes(-2));
+        Assert.Equal(2_000_000, afterRollback.TotalWriteBytesPerSec, tolerance: 1);
+        Assert.Single(afterRollback.LastHour);
+        Assert.Equal(1_000_000, afterRollback.LastHour[0].WriteBytesPerSec, tolerance: 1);
+        Assert.Equal(2, afterRollback.LastDay.Count);
+        Assert.Equal(2_000_000, afterRollback.LastDay[^1].WriteBytesPerSec, tolerance: 1);
+
+        // 休眠 2 小时后唤醒：同样应封存旧槽位并清零历史平滑槽，不与休眠前混算
+        Record(aggregator, Identity(100), IoOperation.Write, bytes: 3_000_000);
+        clock.Advance(TimeSpan.FromHours(2));
+        var afterSleep = aggregator.TakeSnapshot(T0.AddHours(2));
+        Assert.Equal(3_000_000, afterSleep.TotalWriteBytesPerSec, tolerance: 1);
+        Assert.Equal(2, afterSleep.LastHour.Count);
+        Assert.Equal(2_000_000, afterSleep.LastHour[^1].WriteBytesPerSec, tolerance: 1);
+        Assert.Equal(3, afterSleep.LastDay.Count);
+        Assert.Equal(3_000_000, afterSleep.LastDay[^1].WriteBytesPerSec, tolerance: 1);
+    }
+
+    private sealed class FakeMonotonicTimeProvider : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public void Advance(TimeSpan delta) => _ticks += delta.Ticks;
+    }
 }

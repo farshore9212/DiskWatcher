@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.InteropServices;
 using DiskWatcher.Core.Models;
 using DiskWatcher.Windows.Native;
@@ -25,26 +26,71 @@ internal readonly record struct LiveProcess(long StartTimeTicks, string? Executa
             Kernel32Native.IsProcessCritical(handle, out bool critical) && critical);
     }
 
-    public LiveProcess FillMissing(ProcessStartRecord record) => this with
+    private static readonly long MaxStartTimeSkewTicks = TimeSpan.FromSeconds(5).Ticks;
+
+    public LiveProcess FillMissing(ProcessStartRecord record)
     {
-        StartTimeTicks = StartTimeTicks != 0 ? StartTimeTicks : record.StartedAtUtc.ToFileTime(),
-        ExecutablePath = ExecutablePath ?? record.ImagePath,
-        CommandLine = CommandLine ?? record.CommandLine
-    };
+        // 若实时进程已有明确创建时间或映像路径，必须确认 ETW 启动记录属于同一个进程，防止将复用前旧进程的命令行错误拼接上来
+        if (StartTimeTicks != 0)
+        {
+            long recordedTicks = record.StartedAtUtc.ToFileTime();
+            if (Math.Abs(StartTimeTicks - recordedTicks) > MaxStartTimeSkewTicks)
+            {
+                return this;
+            }
+
+            if (!string.IsNullOrWhiteSpace(ExecutablePath) &&
+                !string.IsNullOrWhiteSpace(record.ImageName) &&
+                !string.Equals(Path.GetFileName(ExecutablePath), Path.GetFileName(record.ImageName), StringComparison.OrdinalIgnoreCase))
+            {
+                return this;
+            }
+        }
+
+        return this with
+        {
+            StartTimeTicks = StartTimeTicks != 0 ? StartTimeTicks : record.StartedAtUtc.ToFileTime(),
+            ExecutablePath = ExecutablePath ?? record.ImagePath,
+            CommandLine = CommandLine ?? record.CommandLine
+        };
+    }
 }
 
 /// <summary>通过已打开的进程句柄查询信息，只需要 PROCESS_QUERY_LIMITED_INFORMATION 权限。</summary>
 internal static class ProcessQuery
 {
+    private const int InitialImagePathChars = 1024;
+    private const int MaxImagePathChars = 32768;
     private const int MaxCommandLineBytes = 65536 + 64;
 
     public static string? GetImagePath(SafeKernelHandle process)
     {
-        var buffer = new char[1024];
-        uint size = (uint)buffer.Length;
-        return Kernel32Native.QueryFullProcessImageNameW(process, 0, buffer, ref size) && size > 0
-            ? new string(buffer, 0, (int)size)
-            : null;
+        int capacity = InitialImagePathChars;
+        while (capacity <= MaxImagePathChars)
+        {
+            char[] buffer = ArrayPool<char>.Shared.Rent(capacity);
+            try
+            {
+                uint size = (uint)buffer.Length;
+                if (Kernel32Native.QueryFullProcessImageNameW(process, 0, buffer, ref size))
+                {
+                    return size > 0 ? new string(buffer, 0, (int)size) : null;
+                }
+
+                if (Marshal.GetLastWin32Error() != Kernel32Native.ERROR_INSUFFICIENT_BUFFER)
+                {
+                    return null;
+                }
+            }
+            finally
+            {
+                ArrayPool<char>.Shared.Return(buffer);
+            }
+
+            capacity *= 2;
+        }
+
+        return null;
     }
 
     /// <summary>用 NtQueryInformationProcess(ProcessCommandLineInformation) 读取，不需要读取目标进程的内存。</summary>
@@ -53,37 +99,81 @@ internal static class ProcessQuery
         int size = 2048;
         while (size <= MaxCommandLineBytes)
         {
-            // 返回的 UNICODE_STRING 指向缓冲区自身，读完之前必须固定
-            fixed (byte* pointer = GC.AllocateUninitializedArray<byte>(size))
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(size);
+            try
             {
-                int status = NtdllNative.NtQueryInformationProcess(
-                    process,
-                    NtdllNative.ProcessCommandLineInformation,
-                    (IntPtr)pointer,
-                    size,
-                    out int requiredSize);
-                if (status == 0)
+                // 返回的 UNICODE_STRING 指向缓冲区自身，读完之前必须固定；归还时必须清零以防命令行凭据残留在池中
+                fixed (byte* pointer = buffer)
                 {
-                    return ReadUnicodeString((IntPtr)pointer);
-                }
+                    int status = NtdllNative.NtQueryInformationProcess(
+                        process,
+                        NtdllNative.ProcessCommandLineInformation,
+                        (IntPtr)pointer,
+                        size,
+                        out int requiredSize);
+                    if (status == 0)
+                    {
+                        return ReadUnicodeStringBounded((IntPtr)pointer, size);
+                    }
 
-                if (requiredSize <= size)
-                {
-                    return null;
-                }
+                    if (requiredSize <= size)
+                    {
+                        return null;
+                    }
 
-                size = requiredSize;
+                    size = requiredSize;
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
             }
         }
 
         return null;
     }
 
-    private static string? ReadUnicodeString(IntPtr address)
+    private static string? ReadUnicodeStringBounded(IntPtr baseAddress, int bufferLength)
     {
-        var value = Marshal.PtrToStructure<NtdllNative.UNICODE_STRING>(address);
-        return value.Length > 0 && value.Buffer != IntPtr.Zero
-            ? Marshal.PtrToStringUni(value.Buffer, value.Length / sizeof(char)).Trim()
-            : null;
+        if (bufferLength < Marshal.SizeOf<NtdllNative.UNICODE_STRING>())
+        {
+            return null;
+        }
+
+        var value = Marshal.PtrToStructure<NtdllNative.UNICODE_STRING>(baseAddress);
+        if (!IsUnicodeStringWithinBuffer(value, (nuint)baseAddress.ToInt64(), bufferLength))
+        {
+            return null;
+        }
+
+        string text = Marshal.PtrToStringUni(value.Buffer, value.Length / sizeof(char));
+        int nul = text.IndexOf('\0');
+        if (nul >= 0)
+        {
+            text = text[..nul];
+        }
+
+        text = text.Trim();
+        return text.Length > 0 ? text : null;
+    }
+
+    /// <summary>严格校验 UNICODE_STRING.Buffer 与 Length 完全落在结构体尾部之后的已分配缓冲区边界内，防止越界或头部重叠读取。</summary>
+    internal static bool IsUnicodeStringWithinBuffer(NtdllNative.UNICODE_STRING value, nuint bufferBase, int bufferLength)
+    {
+        int headerSize = Marshal.SizeOf<NtdllNative.UNICODE_STRING>();
+        if (bufferLength <= headerSize || value.Length == 0 || (value.Length & 1) != 0 || value.Buffer == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        nuint minStart = unchecked(bufferBase + (nuint)headerSize);
+        nuint start = unchecked((nuint)value.Buffer.ToInt64());
+        nuint end = unchecked(bufferBase + (nuint)bufferLength);
+        if (end < bufferBase || minStart < bufferBase || start < minStart || start > end)
+        {
+            return false;
+        }
+
+        return value.Length <= end - start;
     }
 }

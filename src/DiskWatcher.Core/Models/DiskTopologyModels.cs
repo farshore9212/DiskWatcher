@@ -39,11 +39,17 @@ public sealed record VolumeInfo
     /// <summary>NT 内核设备路径，例如 "\Device\HarddiskVolume3"。</summary>
     public string NtDevicePath { get; init; } = string.Empty;
 
+    /// <summary>卷 GUID 路径，例如 "\\?\Volume{...}"，用于匹配 VSS、BitLocker 与系统更新的卷路径。</summary>
+    public string VolumeGuidPath { get; init; } = string.Empty;
+
     /// <summary>卷总容量（字节）。</summary>
     public long TotalSizeBytes { get; init; }
 
-    /// <summary>卷可用空间（字节）。没有挂载点的卷不会去查询，此值为 0，不代表空间已满。</summary>
+    /// <summary>卷可用空间（字节）。没有挂载点或所在硬盘休眠时不会查询，此值为 0，不代表空间已满。</summary>
     public long FreeSpaceBytes { get; init; }
+
+    /// <summary>是否已真实查询到可用空间；休眠盘、未挂载卷或 BitLocker 锁定卷上为 false。</summary>
+    public bool IsSpaceKnown { get; init; } = true;
 
     /// <summary>该卷所映射的物理硬盘区段列表（支持跨区卷/动态卷跨多块物理硬盘）。</summary>
     public IReadOnlyList<DiskExtent> Extents { get; init; } = [];
@@ -89,7 +95,7 @@ public sealed record VolumeInfo
 }
 
 /// <summary>
-/// 物理硬盘信息及其下属逻辑卷。
+/// 物理硬盘信息（或无物理区段的虚拟卷分组，DiskNumber == -1）及其下属逻辑卷。
 /// </summary>
 public sealed record DiskInfo
 {
@@ -97,8 +103,15 @@ public sealed record DiskInfo
     public string Model { get; init; } = string.Empty;
     public string SerialNumber { get; init; } = string.Empty;
     public string BusType { get; init; } = "Unknown";
+
+    /// <summary>枚举时硬盘是否处于低功耗休眠状态（此时跳过卷文件系统探测以免惊醒盘片）。</summary>
+    public bool IsSleeping { get; init; }
+
     public long SizeBytes { get; init; }
     public IReadOnlyList<VolumeInfo> Volumes { get; init; } = [];
+
+    /// <summary>是否为无物理区段的虚拟卷分组（如 RAMDisk / ImDisk 等虚拟磁盘）。</summary>
+    public bool IsVirtualGroup => DiskNumber < 0;
 
     public string DriveSummary
     {
@@ -114,7 +127,9 @@ public sealed record DiskInfo
     }
 
     public string DisplayTitle =>
-        string.IsNullOrWhiteSpace(Model)
-            ? $"磁盘 {DiskNumber}"
-            : $"磁盘 {DiskNumber} - {Model}";
+        IsVirtualGroup
+            ? (string.IsNullOrWhiteSpace(Model) ? "虚拟卷 / RAMDisk" : Model)
+            : string.IsNullOrWhiteSpace(Model)
+                ? $"磁盘 {DiskNumber}"
+                : $"磁盘 {DiskNumber} - {Model}";
 }

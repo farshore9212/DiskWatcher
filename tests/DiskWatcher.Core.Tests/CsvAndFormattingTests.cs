@@ -122,4 +122,33 @@ public sealed class CsvAndFormattingTests
     [Fact]
     public void ExportFileName_SortsChronologically() =>
         Assert.Equal("DiskWatcher_Processes_20260131_093005.csv", CsvExporter.CreateFileName("Processes", new DateTime(2026, 1, 31, 9, 30, 5)));
+
+    [Fact]
+    public void CsvExporter_NeutralizesExcelFormulaInjection_WhileKeepingPlainNumbers()
+    {
+        var summary = new ProcessActivitySummary
+        {
+            Key = new ProcessKey(-1, null),
+            Identity = new ProcessIdentity
+            {
+                ProcessId = -1,
+                ProcessName = "=cmd|' /C calc'!A0",
+                Category = ProcessCategory.Application,
+                ExecutablePath = "  =SUM(1+1)",
+                CommandLine = "+1+1"
+            },
+            PrimaryFilePath = "\n=HYPERLINK(\"http://evil\")",
+            PrimaryFileOwnerHint = "\t=HYPERLINK(\"http://example\")",
+            LastActiveUtc = new DateTimeOffset(2026, 12, 21, 8, 30, 0, TimeSpan.Zero)
+        };
+
+        string csv = CsvExporter.ExportProcessSummaries([summary]);
+        Assert.Contains("'=cmd|' /C calc'!A0", csv);
+        Assert.Contains("'  =SUM(1+1)", csv);
+        Assert.Contains("'+1+1", csv);
+        Assert.Contains("\"'\n=HYPERLINK(\"\"http://evil\"\")\"", csv);
+        Assert.Contains("\"'\t=HYPERLINK(\"\"http://example\"\")\"", csv);
+        // 负 PID -1 是合法数字，不应被加单引号破坏
+        Assert.Contains(",-1,", csv);
+    }
 }

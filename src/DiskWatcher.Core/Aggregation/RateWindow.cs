@@ -101,6 +101,9 @@ internal sealed class RateWindow(int slots)
             total.LatencySamples > 0 ? total.LatencySumMs / total.LatencySamples : 0);
     }
 
+    /// <summary>清空已完成的历史槽位，保留尚未结算的 <see cref="Pending"/> 流量（用于休眠唤醒后避免被睡眠时长稀释）。</summary>
+    public void ClearCompleted() => _completed.Clear();
+
     public void Clear()
     {
         Pending = default;

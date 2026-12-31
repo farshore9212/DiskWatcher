@@ -187,4 +187,70 @@ public sealed class DiskExtentMatcherTests
         Assert.True(res.IsTargetMatch);
         Assert.Equal(@"C:\Mounts\Pool\video.mkv", res.DisplayPath);
     }
+
+    [Fact]
+    public void Match_LogicalEventOnSpannedVolume_PopulatesAllSpannedDiskNumbers()
+    {
+        var matcher = CreateMatcher();
+        var evLogical = new DiskIoEvent(
+            DateTimeOffset.UtcNow,
+            DiskNumber: -1,
+            ByteOffset: -1,
+            TransferSizeBytes: 8192,
+            Operation: IoOperation.Write,
+            Source: IoEventSource.LogicalFile,
+            ProcessId: 700,
+            ThreadId: 701,
+            RawFilePath: @"\Device\HarddiskVolume9\pool.dat",
+            ElapsedTimeMs: 0);
+
+        var res = matcher.Match(in evLogical, MonitorTarget.All());
+        Assert.True(res.IsTargetMatch);
+        Assert.NotNull(res.SpannedDiskNumbers);
+        Assert.Equal([1, 2], res.SpannedDiskNumbers);
+    }
+
+    [Fact]
+    public void Match_VirtualRamDiskGroup_MatchesVirtualTargetAndAllDisksOnly()
+    {
+        var ramVolume = new VolumeInfo
+        {
+            DriveLetter = "R:",
+            MountPaths = [@"R:\"],
+            VolumeLabel = "RamDisk",
+            FileSystem = "NTFS",
+            NtDevicePath = @"\Device\ImDisk0",
+            Extents = []
+        };
+        var virtualGroup = new DiskInfo
+        {
+            DiskNumber = -1,
+            Model = "虚拟卷 / RAMDisk",
+            BusType = "Virtual",
+            Volumes = [ramVolume]
+        };
+
+        var matcher = new DiskExtentMatcher([Disk0, virtualGroup]);
+        var ev = new DiskIoEvent(
+            DateTimeOffset.UtcNow,
+            DiskNumber: -1,
+            ByteOffset: -1,
+            TransferSizeBytes: 4096,
+            Operation: IoOperation.Read,
+            Source: IoEventSource.LogicalFile,
+            ProcessId: 900,
+            ThreadId: 901,
+            RawFilePath: @"\Device\ImDisk0\temp.cache",
+            ElapsedTimeMs: 0);
+
+        var matchVirtual = matcher.Match(in ev, MonitorTarget.ForPhysicalDisk(virtualGroup));
+        Assert.True(matchVirtual.IsTargetMatch);
+        Assert.Equal(-1, matchVirtual.ResolvedDiskNumber);
+        Assert.Equal("R:", matchVirtual.ResolvedDriveLetter);
+        Assert.Equal(@"R:\temp.cache", matchVirtual.DisplayPath);
+
+        Assert.True(matcher.Match(in ev, MonitorTarget.All()).IsTargetMatch);
+        Assert.True(matcher.Match(in ev, MonitorTarget.ForVolume(ramVolume)).IsTargetMatch);
+        Assert.False(matcher.Match(in ev, MonitorTarget.ForPhysicalDisk(Disk0)).IsTargetMatch);
+    }
 }

@@ -123,6 +123,26 @@ public sealed class HasValueConverter : DisplayConverter
         !string.IsNullOrWhiteSpace(value as string);
 }
 
+public sealed class IsNotNullConverter : DisplayConverter
+{
+    public override object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is not null;
+}
+
+/// <summary>未知负 PID（如 -1）显示为 “–”，避免与 System Idle (PID 0) 混淆。</summary>
+public sealed class PidDisplayConverter : DisplayConverter
+{
+    public override object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is int pid and >= 0 ? pid.ToString(CultureInfo.InvariantCulture) : "–";
+}
+
+/// <summary>判断是否为可在资源管理器中定位的本地文件系统路径，与后端安全校验共用单一规则。</summary>
+public sealed class HasRealFilePathConverter : DisplayConverter
+{
+    public override object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        PathDisplay.IsNavigableFileSystemPath(value as string);
+}
+
 /// <summary>单选项与枚举/整数属性的双向绑定：值等于 ConverterParameter 时为选中。</summary>
 public sealed class ValueEqualsConverter : IValueConverter
 {

@@ -7,7 +7,8 @@ public readonly record struct DiskMatchResult(
     int ResolvedDiskNumber,
     string? ResolvedDriveLetter,
     string? ResolvedNtDevicePath,
-    string DisplayPath)
+    string DisplayPath,
+    IReadOnlyList<int>? SpannedDiskNumbers = null)
 {
     /// <summary>逻辑卷的吞吐徽章键，规则与 <see cref="MonitorTarget.VolumeKey"/> 保持一致。</summary>
     public string? VolumeKey => !string.IsNullOrWhiteSpace(ResolvedDriveLetter)
@@ -83,20 +84,15 @@ public sealed class DiskExtentMatcher
     {
         ArgumentNullException.ThrowIfNull(target);
 
-        VolumeInfo? volumeFromExtent = null;
-        if (ioEvent.DiskNumber >= 0 && ioEvent.ByteOffset >= 0)
-        {
-            volumeFromExtent = FindVolumeByExtent(ioEvent.DiskNumber, ioEvent.ByteOffset);
-        }
+        var volumeFromExtent = ioEvent.DiskNumber >= 0 && ioEvent.ByteOffset >= 0
+            ? FindVolumeByExtent(ioEvent.DiskNumber, ioEvent.ByteOffset)
+            : null;
 
         _pathTranslator.TryMatchVolume(ioEvent.RawFilePath, out var volumeFromPath, out var translatedFromPath);
 
         var resolvedVolume = volumeFromExtent ?? volumeFromPath;
-        int resolvedDiskNumber = ioEvent.DiskNumber >= 0
-            ? ioEvent.DiskNumber
-            : resolvedVolume is { Extents.Count: > 0 }
-                ? resolvedVolume.Extents[0].DiskNumber
-                : -1;
+        int resolvedDiskNumber = ResolveDiskNumber(ioEvent.DiskNumber, resolvedVolume);
+        IReadOnlyList<int>? spannedDisks = ResolveSpannedDisks(ioEvent.DiskNumber, resolvedVolume);
 
         string? resolvedMount = string.IsNullOrWhiteSpace(resolvedVolume?.PrimaryMountPrefix)
             ? null
@@ -106,23 +102,7 @@ public sealed class DiskExtentMatcher
             ? null
             : resolvedVolume.NtDevicePath;
 
-        string displayPath;
-        if (string.IsNullOrWhiteSpace(ioEvent.RawFilePath))
-        {
-            displayPath = !string.IsNullOrWhiteSpace(resolvedMount)
-                ? $"{resolvedMount}\\<原始扇区 / 文件系统元数据>"
-                : resolvedDiskNumber >= 0
-                    ? $"磁盘 {resolvedDiskNumber} <原始扇区 / 未挂载分区>"
-                    : "<未知路径>";
-        }
-        else if (volumeFromPath is not null)
-        {
-            displayPath = translatedFromPath;
-        }
-        else
-        {
-            displayPath = _pathTranslator.Translate(ioEvent.RawFilePath, resolvedMount);
-        }
+        string displayPath = BuildDisplayPath(ioEvent.RawFilePath, volumeFromPath, translatedFromPath, resolvedMount, resolvedDiskNumber);
 
         bool isTargetMatch = target.Kind switch
         {
@@ -137,7 +117,59 @@ public sealed class DiskExtentMatcher
             ResolvedDiskNumber: resolvedDiskNumber,
             ResolvedDriveLetter: resolvedMount,
             ResolvedNtDevicePath: resolvedNtDevicePath,
-            DisplayPath: displayPath);
+            DisplayPath: displayPath,
+            SpannedDiskNumbers: spannedDisks);
+    }
+
+    private static int ResolveDiskNumber(int eventDiskNumber, VolumeInfo? resolvedVolume) =>
+        eventDiskNumber >= 0
+            ? eventDiskNumber
+            : resolvedVolume is { Extents.Count: > 0 }
+                ? resolvedVolume.Extents[0].DiskNumber
+                : -1;
+
+    private static int[]? ResolveSpannedDisks(int eventDiskNumber, VolumeInfo? resolvedVolume)
+    {
+        if (eventDiskNumber >= 0 || resolvedVolume is not { Extents.Count: > 1 })
+        {
+            return null;
+        }
+
+        int first = resolvedVolume.Extents[0].DiskNumber;
+        bool hasMultipleDisks = false;
+        for (int i = 1; i < resolvedVolume.Extents.Count; i++)
+        {
+            if (resolvedVolume.Extents[i].DiskNumber != first)
+            {
+                hasMultipleDisks = true;
+                break;
+            }
+        }
+
+        return hasMultipleDisks
+            ? resolvedVolume.Extents.Select(static e => e.DiskNumber).Distinct().ToArray()
+            : null;
+    }
+
+    private string BuildDisplayPath(
+        string rawFilePath,
+        VolumeInfo? volumeFromPath,
+        string translatedFromPath,
+        string? resolvedMount,
+        int resolvedDiskNumber)
+    {
+        if (string.IsNullOrWhiteSpace(rawFilePath))
+        {
+            return !string.IsNullOrWhiteSpace(resolvedMount)
+                ? $"{resolvedMount}\\<原始扇区 / 文件系统元数据>"
+                : resolvedDiskNumber >= 0
+                    ? $"磁盘 {resolvedDiskNumber} <原始扇区 / 未挂载分区>"
+                    : "<未知路径>";
+        }
+
+        return volumeFromPath is not null
+            ? translatedFromPath
+            : _pathTranslator.Translate(rawFilePath, resolvedMount);
     }
 
     private VolumeInfo? FindVolumeByExtent(int diskNumber, long byteOffset)
@@ -183,6 +215,12 @@ public sealed class DiskExtentMatcher
         }
 
         int desiredDisk = target.DiskNumber.Value;
+
+        // 虚拟卷分组（DiskNumber == -1）匹配所有无物理区段的逻辑卷
+        if (desiredDisk < 0)
+        {
+            return eventDiskNumber < 0 && resolvedVolume is { Extents.Count: 0 };
+        }
 
         // 物理事件已有明确 DiskNumber 时，严格以事件所在物理盘为准
         if (eventDiskNumber >= 0)

@@ -405,13 +405,19 @@ public sealed class MainViewModelTests : IDisposable
         _scheduler.Tick();
         Assert.True(_viewModel.Overview.HasDroppedEvents);
 
-        (long EtwLost, long Dropped)? shown = null;
-        _viewModel.ShowDiagnostics = (_, etwLost, dropped) => shown = (etwLost, dropped);
+        Func<(long EtwLost, long QueueDropped)>? getCounters = null;
+        _viewModel.ShowDiagnostics = (_, counters) => getCounters = counters;
         _viewModel.OpenDiagnosticsCommand.Execute(null);
-        Assert.Equal((12, 0), shown);
+        Assert.NotNull(getCounters);
+        Assert.Equal((12, 0), getCounters!());
+
+        _monitor.EventsLost = 25;
+        _scheduler.Tick();
+        Assert.Equal((25, 0), getCounters());
 
         _viewModel.ClearStatisticsCommand.Execute(null);
         Assert.False(_viewModel.Overview.HasDroppedEvents);
+        Assert.Equal((0, 0), getCounters());
         Assert.Equal(NotificationKind.Success, _viewModel.Notification?.Kind);
     }
 
@@ -527,5 +533,42 @@ public sealed class MainViewModelTests : IDisposable
         _viewModel.ShowAbout = () => isShown = true;
         _viewModel.OpenAboutCommand.Execute(null);
         Assert.True(isShown);
+    }
+
+    [Fact]
+    public async Task DestructiveActions_FailClosedWhenConfirmActionIsNotWired()
+    {
+        await _viewModel.InitializeAsync();
+        await ShowProcessAsync(FakeResolver.CreateIdentity(300) with { Category = ProcessCategory.WindowsService, ServiceName = "Base" });
+        _viewModel.Actions.ConfirmAction = null;
+
+        _viewModel.Actions.TerminateProcessCommand.Execute(null);
+        await _viewModel.Actions.StopServiceCommand.ExecuteAsync(null);
+        await _viewModel.Actions.RestartServiceCommand.ExecuteAsync(null);
+
+        Assert.Empty(_actions.Terminated);
+        Assert.Empty(_actions.ServiceOperations);
+    }
+
+    [Fact]
+    public async Task DisposingDuringInitialize_DoesNotStartMonitoringSession()
+    {
+        using var scanEntered = new ManualResetEventSlim();
+        using var releaseScan = new ManualResetEventSlim();
+        _topology.BeforeReturn = () =>
+        {
+            scanEntered.Set();
+            releaseScan.Wait();
+        };
+
+        var initTask = _viewModel.InitializeAsync();
+        Assert.True(scanEntered.Wait(Timeout));
+
+        _viewModel.Dispose();
+        releaseScan.Set();
+        await initTask.WaitAsync(Timeout);
+
+        Assert.False(_engine.IsRunning);
+        Assert.False(_viewModel.Session.IsMonitoring);
     }
 }

@@ -5,10 +5,35 @@ using Microsoft.Win32.SafeHandles;
 
 namespace DiskWatcher.Windows.Disks;
 
-/// <summary>物理硬盘自身报告的型号、序列号、总线类型与容量。</summary>
-internal sealed record PhysicalDiskProbe(string Model, string SerialNumber, string BusType, long SizeBytes)
+/// <summary>物理硬盘自身报告的型号、序列号、总线类型、容量与供电休眠状态。</summary>
+internal sealed record PhysicalDiskProbe(string Model, string SerialNumber, string BusType, long SizeBytes, bool IsSleeping)
 {
     private const string UnknownBus = "Unknown";
+
+    private static readonly string[] BusTypeNames =
+    [
+        UnknownBus,        // 0: Unknown
+        "SCSI",            // 1
+        "ATAPI",           // 2
+        "ATA",             // 3
+        "1394",            // 4
+        "SSA",             // 5
+        "Fibre",           // 6
+        "USB",             // 7
+        "RAID",            // 8
+        "iSCSI",           // 9
+        "SAS",             // 10
+        "SATA",            // 11
+        "SD",              // 12
+        "MMC",             // 13
+        "Virtual",         // 14
+        "VHD",             // 15
+        "Storage Spaces",  // 16
+        "NVMe",            // 17
+        "SCM",             // 18
+        "UFS",             // 19
+        "NVMe-oF"          // 20
+    ];
 
     /// <returns>没有这块硬盘时返回 null。</returns>
     public static PhysicalDiskProbe? TryProbe(int diskNumber)
@@ -19,8 +44,18 @@ internal sealed record PhysicalDiskProbe(string Model, string SerialNumber, stri
             return null;
         }
 
+        // 先检测供电状态；已休眠的机械盘不发 IOCTL_DISK_GET_DRIVE_GEOMETRY_EX（部分 SATA/USB 桥接会因此发送 READ CAPACITY 唤醒盘片）
+        bool isSleeping = Kernel32Native.GetDevicePowerState(device, out bool isOn) && !isOn;
         var (model, serial, busType) = QueryDescriptor(device);
-        return new PhysicalDiskProbe(model, serial, busType, QuerySize(device));
+        long sizeBytes = isSleeping ? 0 : QuerySize(device);
+        return new PhysicalDiskProbe(model, serial, busType, sizeBytes, isSleeping);
+    }
+
+    /// <summary>轻量检测指定编号硬盘是否处于休眠状态（用于编号 >= 32 的硬盘按需延迟探测）。</summary>
+    public static bool IsDiskSleeping(int diskNumber)
+    {
+        using var device = StorageDevice.OpenForQuery($@"\\.\PhysicalDrive{diskNumber}");
+        return device is not null && Kernel32Native.GetDevicePowerState(device, out bool isOn) && !isOn;
     }
 
     private static (string Model, string Serial, string BusType) QueryDescriptor(SafeFileHandle device)
@@ -72,25 +107,6 @@ internal sealed record PhysicalDiskProbe(string Model, string SerialNumber, stri
         return string.Join(' ', printable.Split(' ', StringSplitOptions.RemoveEmptyEntries));
     }
 
-    private static string GetBusName(uint busType) => busType switch
-    {
-        1 => "SCSI",
-        2 => "ATAPI",
-        3 => "ATA",
-        4 => "1394",
-        7 => "USB",
-        8 => "RAID",
-        9 => "iSCSI",
-        10 => "SAS",
-        11 => "SATA",
-        12 => "SD",
-        13 => "MMC",
-        14 => "Virtual",
-        15 => "VHD",
-        16 => "Storage Spaces",
-        17 => "NVMe",
-        18 => "SCM",
-        19 => "UFS",
-        _ => UnknownBus
-    };
+    internal static string GetBusName(uint busType) =>
+        busType < (uint)BusTypeNames.Length ? BusTypeNames[busType] : UnknownBus;
 }

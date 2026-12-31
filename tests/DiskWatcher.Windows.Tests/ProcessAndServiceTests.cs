@@ -30,7 +30,7 @@ public sealed class ProcessAndServiceTests(ITestOutputHelper output)
     [ElevatedFact]
     public void Resolve_LoadsFileDescriptionInBackground()
     {
-        var resolver = new WindowsProcessMetadataResolver();
+        using var resolver = new WindowsProcessMetadataResolver();
         using var resolved = new ManualResetEventSlim();
         resolver.FileDescriptionResolved += (_, _) => resolved.Set();
         int explorerLike = Process.GetProcessesByName("services").Single().Id;
@@ -46,7 +46,7 @@ public sealed class ProcessAndServiceTests(ITestOutputHelper output)
     [ElevatedFact]
     public void Resolve_IdentifiesProcessThatAlreadyExited()
     {
-        var resolver = new WindowsProcessMetadataResolver();
+        using var resolver = new WindowsProcessMetadataResolver();
         string cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
         int processId;
         using (var process = Process.Start(new ProcessStartInfo(cmd, "/c exit 0") { UseShellExecute = false, CreateNoWindow = true })!)
@@ -67,7 +67,7 @@ public sealed class ProcessAndServiceTests(ITestOutputHelper output)
     public void SharedServiceHosts_CannotBeTerminated()
     {
         var catalog = new WindowsServiceCatalog();
-        var resolver = new WindowsProcessMetadataResolver(catalog);
+        using var resolver = new WindowsProcessMetadataResolver(catalog);
         var hosts = Process.GetProcessesByName("svchost").Select(p => p.Id).ToArray();
         var shared = hosts.Where(id => catalog.GetHostedServices(id).Count > 1).ToArray();
 
@@ -89,7 +89,7 @@ public sealed class ProcessAndServiceTests(ITestOutputHelper output)
     {
         var catalog = new WindowsServiceCatalog();
         var actions = new WindowsProcessActionService(catalog);
-        var resolver = new WindowsProcessMetadataResolver(catalog);
+        using var resolver = new WindowsProcessMetadataResolver(catalog);
         using var child = Process.Start(new ProcessStartInfo("ping.exe", "-n 120 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true })!;
         try
         {

@@ -79,4 +79,33 @@ public sealed class NtPathTranslatorTests
         Assert.Equal(@"C:\Windows\a.dll", matched);
         Assert.Equal(@"C:\a.txt:Zone.Identifier", translator.Translate(@"\Device\HarddiskVolume1\a.txt:Zone.Identifier"));
     }
+
+    [Fact]
+    public void Translate_StripsDosNamespacePrefixesAndMatchesVolumeGuid()
+    {
+        var translator = new NtPathTranslator(
+        [
+            new VolumeInfo
+            {
+                DriveLetter = "D:",
+                MountPaths = [@"D:\"],
+                NtDevicePath = @"\Device\HarddiskVolume4",
+                VolumeGuidPath = @"\\?\Volume{11111111-2222-3333-4444-555555555555}\"
+            }
+        ]);
+
+        Assert.True(translator.TryMatchVolume(@"\??\D:\Games\save.bin", out var dosVol, out string dosTranslated));
+        Assert.Equal("D:", dosVol!.DriveLetter);
+        Assert.Equal(@"D:\Games\save.bin", dosTranslated);
+
+        Assert.True(translator.TryMatchVolume(@"\\?\D:\Games\save.bin", out _, out string win32LongTranslated));
+        Assert.Equal(@"D:\Games\save.bin", win32LongTranslated);
+
+        Assert.True(translator.TryMatchVolume(@"\\?\Volume{11111111-2222-3333-4444-555555555555}\Data\log.txt", out var guidVol, out string guidTranslated));
+        Assert.Equal("D:", guidVol!.DriveLetter);
+        Assert.Equal(@"D:\Data\log.txt", guidTranslated);
+
+        Assert.True(translator.TryMatchVolume(@"\??\Volume{11111111-2222-3333-4444-555555555555}\Data\log.txt", out _, out string ntGuidTranslated));
+        Assert.Equal(@"D:\Data\log.txt", ntGuidTranslated);
+    }
 }

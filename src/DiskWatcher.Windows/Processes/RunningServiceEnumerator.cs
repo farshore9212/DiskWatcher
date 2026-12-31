@@ -9,33 +9,34 @@ internal static class RunningServiceEnumerator
 {
     private const int InitialBufferSize = 64 * 1024;
     private const int MaxBufferSize = 4 * 1024 * 1024;
+    private const int MaxPages = 64;
 
-    /// <returns>发生错误时返回已经读到的部分。</returns>
-    public static List<WindowsServiceCatalog.ServiceEntry> Enumerate(IDiagnosticsSink? diagnostics)
+    /// <returns>完整读取所有正在运行的服务时返回 true；SCM 不可用或中途失败时返回 false，避免覆盖既有目录。</returns>
+    public static bool TryEnumerate(IDiagnosticsSink? diagnostics, out List<WindowsServiceCatalog.ServiceEntry> services)
     {
-        var services = new List<WindowsServiceCatalog.ServiceEntry>();
+        services = [];
         using var manager = Advapi32Native.OpenSCManagerW(null, null, Advapi32Native.SC_MANAGER_ENUMERATE_SERVICE);
         if (manager.IsInvalid)
         {
             diagnostics?.Log(DiagnosticSeverity.Warning, "ServiceCatalog", $"OpenSCManagerW 失败 (Win32={Marshal.GetLastWin32Error()})。");
-            return services;
+            return false;
         }
 
         var buffer = new byte[InitialBufferSize];
         uint resumeHandle = 0;
-        while (true)
+        for (int page = 0; page < MaxPages; page++)
         {
             // 服务很多时一次取不完，凭 resumeHandle 分批继续
             int error = ReadBatch(manager, buffer, ref resumeHandle, services, out int added, out uint remainingBytes);
-            if (error is not (0 or Advapi32Native.ERROR_MORE_DATA))
-            {
-                diagnostics?.Log(DiagnosticSeverity.Warning, "ServiceCatalog", $"EnumServicesStatusExW 失败 (Win32={error})。");
-                return services;
-            }
-
             if (error == 0)
             {
-                return services;
+                return true;
+            }
+
+            if (error != Advapi32Native.ERROR_MORE_DATA)
+            {
+                diagnostics?.Log(DiagnosticSeverity.Warning, "ServiceCatalog", $"EnumServicesStatusExW 失败 (Win32={error})。");
+                return false;
             }
 
             if (added == 0)
@@ -43,12 +44,15 @@ internal static class RunningServiceEnumerator
                 // 缓冲区连一条记录都放不下，按系统给出的大小扩容
                 if (remainingBytes <= buffer.Length || remainingBytes > MaxBufferSize)
                 {
-                    return services;
+                    return false;
                 }
 
                 buffer = new byte[remainingBytes + 4096];
             }
         }
+
+        diagnostics?.Log(DiagnosticSeverity.Warning, "ServiceCatalog", $"EnumServicesStatusExW 超过最大分页上限 ({MaxPages})，保留旧服务目录。");
+        return false;
     }
 
     private static unsafe int ReadBatch(
@@ -74,8 +78,15 @@ internal static class RunningServiceEnumerator
                 ref resumeHandle,
                 null);
             int error = completed ? 0 : Marshal.GetLastWin32Error();
+            if (!completed && error != Advapi32Native.ERROR_MORE_DATA)
+            {
+                count = 0;
+                return error;
+            }
 
-            var records = new ReadOnlySpan<Advapi32Native.ENUM_SERVICE_STATUS_PROCESS>(pointer, (int)returned);
+            int maxRecords = buffer.Length / Marshal.SizeOf<Advapi32Native.ENUM_SERVICE_STATUS_PROCESS>();
+            int safeReturned = (int)Math.Min(returned, (uint)maxRecords);
+            var records = new ReadOnlySpan<Advapi32Native.ENUM_SERVICE_STATUS_PROCESS>(pointer, safeReturned);
             foreach (ref readonly var record in records)
             {
                 string? name = Marshal.PtrToStringUni(record.lpServiceName);

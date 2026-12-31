@@ -14,6 +14,13 @@ internal sealed class ColumnChooser
     public static readonly DependencyProperty KeyProperty = DependencyProperty.RegisterAttached(
         "Key", typeof(string), typeof(ColumnChooser));
 
+    /// <summary>标记附加了列选择器的表格（可继承到列头），让不可排序的列头也能接收键盘焦点并按菜单键呼出列选择。</summary>
+    public static readonly DependencyProperty IsAttachedProperty = DependencyProperty.RegisterAttached(
+        "IsAttached",
+        typeof(bool),
+        typeof(ColumnChooser),
+        new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.Inherits));
+
     private readonly DataGrid _grid;
     private readonly IDictionary<string, bool> _choices;
 
@@ -21,11 +28,16 @@ internal sealed class ColumnChooser
 
     public static void SetKey(DataGridColumn column, string? value) => column.SetValue(KeyProperty, value);
 
+    public static bool GetIsAttached(DependencyObject element) => (bool)element.GetValue(IsAttachedProperty);
+
+    public static void SetIsAttached(DependencyObject element, bool value) => element.SetValue(IsAttachedProperty, value);
+
     /// <param name="choices">已保存的选择；用户后续的改动会直接写回这个字典。</param>
     public ColumnChooser(DataGrid grid, IDictionary<string, bool> choices)
     {
         _grid = grid;
         _choices = choices;
+        SetIsAttached(grid, true);
         foreach (var column in grid.Columns)
         {
             if (GetKey(column) is { } key && choices.TryGetValue(key, out bool isShown))
@@ -45,17 +57,23 @@ internal sealed class ColumnChooser
             return;
         }
 
-        // 行菜单只对行有意义；在列头上改为弹出列选择，在空白处什么都不弹
-        e.Handled = e.CursorLeft >= 0;
-        if (source.FindAncestor<DataGridColumnHeader>() is not null)
+        if (source.FindAncestor<DataGridColumnHeader>() is { } header)
         {
-            OpenMenu();
+            // 列头上无论鼠标还是 Shift+F10/菜单键，都只弹列选择菜单，禁止继续触发行右键菜单
+            e.Handled = true;
+            OpenMenu(header, fromKeyboard: e.CursorLeft < 0);
+            return;
         }
+
+        // 行菜单只对行有意义；在空白处或无选中行时什么都不弹
+        e.Handled = e.CursorLeft >= 0 || _grid.SelectedItem is null;
     }
 
-    private void OpenMenu()
+    private void OpenMenu(DataGridColumnHeader header, bool fromKeyboard)
     {
-        var menu = new ContextMenu { PlacementTarget = _grid, Placement = PlacementMode.MousePoint };
+        var menu = fromKeyboard
+            ? new ContextMenu { PlacementTarget = header, Placement = PlacementMode.Bottom }
+            : new ContextMenu { PlacementTarget = _grid, Placement = PlacementMode.MousePoint };
         foreach (var column in _grid.Columns)
         {
             if (GetKey(column) is not { } key)

@@ -25,7 +25,7 @@
                 <TextBlock Text="未及处理的事件" Style="{StaticResource SecondaryText}" />
                 <TextBlock x:Name="QueueDroppedText" Style="{StaticResource StatValueText}" FontSize="20" />
             </StackPanel>
-            <StackPanel Width="190" ToolTip="本程序独占使用的 ETW 内核会话">
+            <StackPanel MinWidth="190" ToolTip="本程序独占使用的 ETW 内核会话">
                 <TextBlock Text="追踪会话" Style="{StaticResource SecondaryText}" />
                 <TextBlock Text="DiskWatcher-Kernel-Session" Margin="0,8,0,0" />
             </StackPanel>
@@ -39,7 +39,7 @@
             </DataGrid.RowStyle>
             <DataGrid.Columns>
                 <DataGridTextColumn HeaderStyle="{StaticResource GridHeaderStyle}" Header="时间" Binding="{Binding TimestampUtc, Converter={StaticResource LocalTime}}" Width="104" CanUserSort="False" ElementStyle="{StaticResource CellSecondaryText}" />
-                <DataGridTemplateColumn HeaderStyle="{StaticResource GridHeaderStyle}" Header="级别" Width="76" CanUserSort="False">
+                <DataGridTemplateColumn HeaderStyle="{StaticResource GridHeaderStyle}" Header="级别" Width="76" CanUserSort="False" ClipboardContentBinding="{Binding Severity, Converter={StaticResource DiagnosticSeverityLabel}}">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <StackPanel Orientation="Horizontal">
@@ -58,7 +58,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
                 <DataGridTextColumn HeaderStyle="{StaticResource GridHeaderStyle}" Header="组件" Binding="{Binding Component}" Width="100" CanUserSort="False" ElementStyle="{StaticResource CellSecondaryText}" />
-                <DataGridTemplateColumn HeaderStyle="{StaticResource GridHeaderStyle}" Header="内容" Width="*" CanUserSort="False">
+                <DataGridTemplateColumn HeaderStyle="{StaticResource GridHeaderStyle}" Header="内容" Width="*" CanUserSort="False" ClipboardContentBinding="{Binding Message}">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock Text="{Binding Message}" TextWrapping="Wrap" Margin="0,7" />
@@ -70,7 +70,7 @@
 
         <DockPanel Grid.Row="2" Margin="0,16,0,0" LastChildFill="False">
             <Button Content="清空" Style="{StaticResource SubtleButtonStyle}" Click="OnClearClick" />
-            <Button DockPanel.Dock="Right" Content="关闭" Style="{StaticResource ActionButtonStyle}" IsCancel="True" />
+            <Button DockPanel.Dock="Right" Content="关闭" Style="{StaticResource ActionButtonStyle}" IsCancel="True" IsDefault="True" />
             <Button x:Name="CopyButton"
                     DockPanel.Dock="Right"
                     Style="{StaticResource IconButtonStyle}"
@@ -82,7 +82,7 @@
             <Button DockPanel.Dock="Right"
                     Style="{StaticResource IconButtonStyle}"
                     Content="&#xE72C;"
-                    ToolTip="刷新"
+                    ToolTip="刷新（F5）"
                     AutomationProperties.Name="刷新"
                     Click="OnRefreshClick" />
         </DockPanel>

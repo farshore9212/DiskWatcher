@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using DiskWatcher.Core.Diagnostics;
+using DiskWatcher.Core.Formatting;
 using DiskWatcher.Core.Interfaces;
 using DiskWatcher.Core.Models;
 using DiskWatcher.Core.Services;
@@ -11,8 +12,8 @@ using DiskWatcher.Windows.Processes;
 namespace DiskWatcher.Windows.Actions;
 
 /// <summary>
-/// 提供打开文件所在位置（优先 SHOpenFolderAndSelectItems 避免逗号路径 Bug）、
-/// 带 PID 复用防误杀校验的进程终止，以及异步 Windows 服务停启操作。
+/// 提供安全的资源管理器定位（严格限定本地盘符路径并跨进程启动 %SystemRoot%\explorer.exe，绝不在提权进程内加载第三方 Shell COM 扩展）、
+/// 带 PID 复用与关键进程 fail-closed 校验的进程终止，以及异步 Windows 服务停启操作。
 /// </summary>
 public sealed class WindowsProcessActionService : IProcessActionService
 {
@@ -32,41 +33,34 @@ public sealed class WindowsProcessActionService : IProcessActionService
 
     public ActionResult OpenFileLocation(string path)
     {
-        if (string.IsNullOrWhiteSpace(path))
+        if (!PathDisplay.IsNavigableFileSystemPath(path))
         {
-            return new ActionResult(false, "没有可用的文件路径。");
+            return new ActionResult(false, "没有可用的本地文件路径。");
         }
 
         try
         {
             string fullPath = Path.GetFullPath(path.Trim());
+            if (!PathDisplay.IsNavigableFileSystemPath(fullPath))
+            {
+                return new ActionResult(false, "路径校验未通过，已阻止打开。");
+            }
+
             if (File.Exists(fullPath))
             {
-                if (Shell32Native.TryOpenFolderAndSelectFile(fullPath))
-                {
-                    return new ActionResult(true, $"已在资源管理器中定位：{fullPath}");
-                }
-
-                // 回退到 explorer.exe
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = "explorer.exe",
-                    Arguments = $"/select,\"{fullPath}\"",
-                    UseShellExecute = false
-                });
-                return new ActionResult(true, $"已在资源管理器中定位：{fullPath}");
+                return StartExplorer(selectFile: true, fullPath)
+                    ? new ActionResult(true, $"已在资源管理器中定位：{fullPath}")
+                    : new ActionResult(false, "无法定位系统资源管理器（%SystemRoot%\\explorer.exe）。");
             }
 
             string? directory = Directory.Exists(fullPath) ? fullPath : Path.GetDirectoryName(fullPath);
-            if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory))
+            if (!string.IsNullOrWhiteSpace(directory) &&
+                PathDisplay.IsNavigableFileSystemPath(directory) &&
+                Directory.Exists(directory))
             {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = "explorer.exe",
-                    Arguments = $"\"{directory}\"",
-                    UseShellExecute = false
-                });
-                return new ActionResult(true, $"目标文件可能已删除，已打开上级目录：{directory}");
+                return StartExplorer(selectFile: false, directory)
+                    ? new ActionResult(true, $"目标文件可能已删除，已打开上级目录：{directory}")
+                    : new ActionResult(false, "无法定位系统资源管理器（%SystemRoot%\\explorer.exe）。");
             }
 
             return new ActionResult(false, $"找不到文件或目录：{fullPath}");
@@ -76,6 +70,32 @@ public sealed class WindowsProcessActionService : IProcessActionService
             _diagnostics?.Log(DiagnosticSeverity.Warning, "Actions", $"打开文件位置失败 ({path})：{ex.Message}");
             return new ActionResult(false, $"无法打开文件夹：{ex.Message}");
         }
+    }
+
+    private static bool StartExplorer(bool selectFile, string safeFullPath)
+    {
+        // 严格定位 %SystemRoot%\explorer.exe，缺失时直接失败（绝不回退到相对路径 "explorer.exe"）
+        string windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (string.IsNullOrWhiteSpace(windowsDir))
+        {
+            return false;
+        }
+
+        string explorerPath = Path.Combine(windowsDir, "explorer.exe");
+        if (!File.Exists(explorerPath))
+        {
+            return false;
+        }
+
+        // /select,"path" 与 /root,"dir" 均限定为资源管理器浏览模式，防止目录同名文件 TOCTOU 被直接执行；safeFullPath 已排除引号与控制字符
+        string arguments = selectFile ? $"/select,\"{safeFullPath}\"" : $"/root,\"{safeFullPath}\"";
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = explorerPath,
+            Arguments = arguments,
+            UseShellExecute = false
+        });
+        return true;
     }
 
     /// <remarks>
@@ -165,47 +185,93 @@ public sealed class WindowsProcessActionService : IProcessActionService
         }, cancellationToken);
     }
 
-    /// <summary>界面上的身份信息可能已过期，终止前以系统当前状态为准重新确认；可以终止时返回 null。</summary>
+    /// <summary>界面上的身份信息可能已过期，终止前以系统当前状态为准严格 fail-closed 复核；可以终止时返回 null。</summary>
     private string? FindReasonToRefuse(SafeKernelHandle handle, ProcessIdentity identity)
     {
-        if (DescribeIdentityMismatch(handle, identity) is { } mismatch)
+        if (DescribeIdentityMismatch(handle, identity, out string? liveName) is { } mismatch)
         {
             return mismatch;
         }
 
-        if (Kernel32Native.IsProcessCritical(handle, out bool critical) && critical)
+        if (WindowsProcessMetadataResolver.IsCriticalSystemProcessName(liveName))
         {
             return CriticalProcessMessage(identity);
         }
 
-        _serviceCatalog.Refresh();
+        if (!Kernel32Native.IsProcessCritical(handle, out bool critical))
+        {
+            return $"无法确认进程 {identity.DisplayNameWithId()} 是否为关键系统进程，已出于安全原因阻止终止。";
+        }
+
+        if (critical)
+        {
+            return CriticalProcessMessage(identity);
+        }
+
+        bool refreshed = _serviceCatalog.Refresh();
         var hostedServices = _serviceCatalog.GetHostedServices(identity.ProcessId);
-        return hostedServices.Count > 1
-            ? SharedHostMessage(identity, string.Join(", ", hostedServices.Select(static service => service.ServiceName)))
-            : null;
+        if (hostedServices.Count > 1)
+        {
+            return SharedHostMessage(identity, string.Join(", ", hostedServices.Select(static service => service.ServiceName)));
+        }
+
+        if (!refreshed && IsPotentialServiceHost(identity, liveName))
+        {
+            return $"无法刷新 Windows 服务目录以确认 {identity.DisplayNameWithId()} 是否为共享服务宿主，已出于安全原因阻止终止。";
+        }
+
+        return null;
     }
 
-    /// <summary>核对句柄指向的进程是否仍是界面上选中的那个进程；一致时返回 null。</summary>
-    private static string? DescribeIdentityMismatch(SafeKernelHandle handle, ProcessIdentity identity)
+    private static bool IsPotentialServiceHost(ProcessIdentity identity, string? liveName) =>
+        identity.Category == ProcessCategory.WindowsService ||
+        string.Equals(liveName, "svchost.exe", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(identity.ProcessName, "svchost.exe", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>核对句柄指向的进程是否仍是界面上选中的那个进程（fail-closed）；一致时返回 null。</summary>
+    private static string? DescribeIdentityMismatch(SafeKernelHandle handle, ProcessIdentity identity, out string? liveName)
     {
-        if (identity.ProcessStartTimeTicks > 0 &&
-            Kernel32Native.GetProcessTimes(handle, out long liveCreationTime, out _, out _, out _) &&
-            liveCreationTime != identity.ProcessStartTimeTicks)
+        liveName = null;
+
+        if (!identity.HasKnownName)
+        {
+            return $"缺少进程 PID {identity.ProcessId} 的有效进程名称校验基准，已出于安全原因阻止终止。";
+        }
+
+        if (identity.ProcessStartTimeTicks <= 0)
+        {
+            return $"缺少进程 {identity.DisplayNameWithId()} 的创建时间校验基准，无法排除 PID 复用风险，已阻止终止。";
+        }
+
+        if (!Kernel32Native.GetProcessTimes(handle, out long liveCreationTime, out _, out _, out _))
+        {
+            return $"无法读取目标进程 {identity.DisplayNameWithId()} 的创建时间以核对身份，已阻止终止。";
+        }
+
+        if (liveCreationTime != identity.ProcessStartTimeTicks)
         {
             return $"原进程 {identity.ProcessName} 已退出且 PID {identity.ProcessId} 已被新进程复用，已自动阻止误杀。";
         }
 
-        if (ProcessQuery.GetImagePath(handle) is { } livePath)
+        string? livePath = ProcessQuery.GetImagePath(handle);
+        if (string.IsNullOrWhiteSpace(livePath))
         {
-            string liveName = Path.GetFileName(livePath);
-            bool nameKnown = !identity.ProcessName.StartsWith("PID ", StringComparison.OrdinalIgnoreCase);
-            if (nameKnown && !string.Equals(
-                    Path.GetFileNameWithoutExtension(liveName),
-                    Path.GetFileNameWithoutExtension(identity.ProcessName),
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                return $"PID {identity.ProcessId} 当前对应进程为 {liveName}（原为 {identity.ProcessName}），已阻止误杀。";
-            }
+            return $"无法读取目标进程 PID {identity.ProcessId} 的可执行映像路径以核对身份，已阻止终止。";
+        }
+
+        liveName = Path.GetFileName(livePath);
+        if (!string.Equals(
+                Path.GetFileNameWithoutExtension(liveName),
+                Path.GetFileNameWithoutExtension(identity.ProcessName),
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return $"PID {identity.ProcessId} 当前对应进程为 {liveName}（原为 {identity.ProcessName}），已阻止误杀。";
+        }
+
+        if (!string.IsNullOrWhiteSpace(identity.ExecutablePath) &&
+            !string.Equals(livePath, identity.ExecutablePath, StringComparison.OrdinalIgnoreCase))
+        {
+            return $"PID {identity.ProcessId} 的可执行路径已变化，已自动阻止误杀。";
         }
 
         return null;

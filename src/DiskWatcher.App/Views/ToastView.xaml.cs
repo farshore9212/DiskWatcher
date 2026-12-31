@@ -19,7 +19,13 @@ public partial class ToastView : UserControl
         InitializeComponent();
         _hideTimer.Tick += (_, _) => Hide();
         MouseEnter += (_, _) => _hideTimer.Stop();
-        MouseLeave += (_, _) => _hideTimer.Start();
+        MouseLeave += (_, _) =>
+        {
+            if (Visibility == Visibility.Visible)
+            {
+                _hideTimer.Start();
+            }
+        };
         MouseLeftButtonUp += (_, _) => Hide();
     }
 

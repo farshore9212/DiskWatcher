@@ -50,6 +50,12 @@ internal sealed class ThroughputHistory(int maxRecentPoints)
     public (IReadOnlyList<ThroughputPoint> Recent, IReadOnlyList<ThroughputPoint> LastHour, IReadOnlyList<ThroughputPoint> LastDay) TakeSnapshot() =>
         (_recent.ToArray(), _lastHour.Points, _lastDay.Points);
 
+    public void NotifyDiscontinuity()
+    {
+        _lastHour.SealOpenBucket();
+        _lastDay.SealOpenBucket();
+    }
+
     public void Clear()
     {
         _recent.Clear();

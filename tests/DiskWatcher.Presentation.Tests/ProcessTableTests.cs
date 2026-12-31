@@ -119,4 +119,111 @@ public sealed class ProcessTableTests
         Assert.Empty(_table.GetVisibleSummaries());
         Assert.True(_table.IsEmpty);
     }
+
+    [Fact]
+    public void OpenDetailsRow_KeepsUpdatingWhenFilteredOut_AndStaysBoundAcrossClear()
+    {
+        _table.ApplySnapshot([CreateApp(1, rate: 500) with { CumulativeReadBytes = 9000 }, CreateApp(2, rate: 10)]);
+        var row = _table.VisibleProcesses.Single(r => r.ProcessId == 1);
+        _table.NotifyDetailsOpened(row);
+
+        // 筛选掉 app1 后，详情弹窗持有的行仍应继续收到最新快照（而非定格在 500 B/s）
+        _table.SearchText = "app2";
+        Assert.DoesNotContain(row, _table.VisibleProcesses);
+
+        _table.ApplySnapshot([CreateApp(1, rate: 1200) with { CumulativeReadBytes = 12_000 }, CreateApp(2, rate: 10)]);
+        Assert.Equal(1200, row.ReadBytesPerSec);
+        Assert.Equal(12_000, row.CumulativeReadBytes);
+
+        // 清空统计后，详情弹窗瞬时速率与累计统计均应归零，且后续重新出现时仍复用同一实例
+        _table.Clear();
+        Assert.Equal(0, row.ReadBytesPerSec);
+        Assert.Equal(0, row.CumulativeReadBytes);
+
+        _table.SearchText = string.Empty;
+        _table.ApplySnapshot([CreateApp(1, rate: 640) with { CumulativeReadBytes = 640 }]);
+        Assert.Same(row, Assert.Single(_table.VisibleProcesses));
+        Assert.Equal(640, row.ReadBytesPerSec);
+
+        _table.NotifyDetailsClosed(row);
+        Assert.False(row.IsDetailsOpen);
+    }
+
+    [Fact]
+    public void ContextMenuOpen_PinsSelectedRowUnderActiveOnlyFilter()
+    {
+        _table.ShowOnlyActiveInWindow = true;
+        _table.ApplySnapshot([CreateApp(1, rate: 100), CreateApp(2, rate: 200)]);
+        var row1 = _table.VisibleProcesses.Single(r => r.ProcessId == 1);
+        _table.SelectedProcess = row1;
+
+        // 右键菜单打开期间 app1 变为 0 B/s，仍应保留在可见列表中直至菜单关闭
+        _table.IsContextMenuOpen = true;
+        _table.ApplySnapshot([CreateApp(1, rate: 0), CreateApp(2, rate: 200)]);
+        Assert.Contains(row1, _table.VisibleProcesses);
+
+        _table.IsContextMenuOpen = false;
+        Assert.DoesNotContain(row1, _table.VisibleProcesses);
+    }
+
+    [Fact]
+    public void DiskSidebar_DisplaysSleepingStatus_AvoidsFakeZeroFreeSpace_AndClearsSleepingOnTraffic()
+    {
+        var sidebar = new DiskSidebarViewModel();
+        var sleepingVol = new VolumeInfo
+        {
+            DriveLetter = "E:",
+            NtDevicePath = @"\Device\HarddiskVolume5",
+            TotalSizeBytes = 4_000_000_000_000,
+            FreeSpaceBytes = 0,
+            IsSpaceKnown = false
+        };
+        var sleepingHdd = new DiskInfo
+        {
+            DiskNumber = 0,
+            Model = "WD Red 4TB",
+            BusType = "SATA",
+            SizeBytes = 4_000_000_000_000,
+            IsSleeping = true,
+            Volumes = [sleepingVol]
+        };
+        var virtualGroup = new DiskInfo
+        {
+            DiskNumber = -1,
+            Model = "虚拟卷 / RAMDisk",
+            BusType = "Virtual",
+            SizeBytes = 1024 * 1024 * 512
+        };
+
+        sidebar.ApplyDisks([sleepingHdd, virtualGroup]);
+
+        Assert.Equal("共 1 块", sidebar.Targets[0].Subtitle);
+        Assert.StartsWith("休眠中", sidebar.Targets[1].Subtitle, StringComparison.Ordinal);
+        // 休眠卷不应展示误导性的“可用 0 B”，应回退展示总容量并在悬停说明中标注休眠
+        Assert.StartsWith("共 ", sidebar.Targets[2].Subtitle, StringComparison.Ordinal);
+        Assert.DoesNotContain("可用 0 B", sidebar.Targets[2].Subtitle);
+        Assert.Contains("休眠中", sidebar.Targets[2].Description);
+        Assert.True(sidebar.Targets[3].IsVirtual);
+        Assert.Contains("虚拟磁盘", sidebar.Targets[3].Subtitle);
+
+        // 捕获到该盘真实流量后，自动清除“休眠中”状态，且全部硬盘徽标直接采用 AllDisksBadge（避免跨盘卷翻倍）
+        var snapshot = new MetricsSnapshot
+        {
+            TimestampUtc = DateTimeOffset.UtcNow,
+            AllDisksBadge = new DiskActivityBadge(4096, 0),
+            DiskBadges = new Dictionary<int, DiskActivityBadge>
+            {
+                [0] = new DiskActivityBadge(4096, 0)
+            },
+            VolumeBadges = new Dictionary<string, DiskActivityBadge>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["E:"] = new DiskActivityBadge(4096, 0)
+            }
+        };
+        sidebar.UpdateBadges(snapshot);
+
+        Assert.DoesNotContain("休眠中", sidebar.Targets[1].Subtitle);
+        Assert.DoesNotContain("休眠中", sidebar.Targets[2].Subtitle);
+        Assert.Equal("4.00 KB/s", sidebar.Targets[0].LiveRateLabel);
+    }
 }

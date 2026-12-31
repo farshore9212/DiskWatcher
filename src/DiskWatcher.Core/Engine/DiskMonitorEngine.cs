@@ -85,9 +85,9 @@ public sealed class DiskMonitorEngine : IDisposable
 
         _pipeline = new IoEventPipeline(channelCapacity, ProcessQueuedEvent, ReportProcessingFailure);
         _ioMonitor.IoEventReceived += OnRawIoEventReceived;
-        _ioMonitor.ProcessStarted += _metadataResolver.NotifyProcessStarted;
-        _ioMonitor.ProcessStopped += _metadataResolver.NotifyProcessStopped;
-        _ioMonitor.ThreadStopped += _metadataResolver.NotifyThreadStopped;
+        _ioMonitor.ProcessStarted += OnProcessStarted;
+        _ioMonitor.ProcessStopped += OnProcessStopped;
+        _ioMonitor.ThreadStopped += OnThreadStopped;
         _ioMonitor.MonitorError += OnMonitorError;
         _ioMonitor.MonitorStoppedUnexpectedly += OnMonitorStoppedUnexpectedly;
         _metadataResolver.FileDescriptionResolved += _aggregator.ApplyFileDescription;
@@ -97,7 +97,8 @@ public sealed class DiskMonitorEngine : IDisposable
     {
         ArgumentNullException.ThrowIfNull(disks);
         _matcher = new DiskExtentMatcher(disks);
-        _diagnostics?.Log(DiagnosticSeverity.Info, "Engine", $"已更新磁盘拓扑映射：{disks.Count} 块物理硬盘。");
+        int physicalCount = disks.Count(static d => !d.IsVirtualGroup);
+        _diagnostics?.Log(DiagnosticSeverity.Info, "Engine", $"已更新磁盘拓扑映射：{physicalCount} 块物理硬盘。");
     }
 
     /// <summary>
@@ -158,6 +159,12 @@ public sealed class DiskMonitorEngine : IDisposable
             }
 
             bool wasRunning = IsRunning;
+            if (!wasRunning)
+            {
+                // 暂停期间系统可能复用 PID/TID，重启会话前清理易失缓存，避免返回陈旧的进程或 PPL 负缓存
+                _metadataResolver.ResetVolatileCaches();
+            }
+
             _isPaused = false;
             _ioMonitor.Start(_desiredSource);
 
@@ -228,6 +235,15 @@ public sealed class DiskMonitorEngine : IDisposable
         }
     }
 
+    private void OnProcessStarted(ProcessStartRecord process) =>
+        _pipeline.EnqueueControl(() => _metadataResolver.NotifyProcessStarted(process));
+
+    private void OnProcessStopped(int processId) =>
+        _pipeline.EnqueueControl(() => _metadataResolver.NotifyProcessStopped(processId));
+
+    private void OnThreadStopped(int threadId) =>
+        _pipeline.EnqueueControl(() => _metadataResolver.NotifyThreadStopped(threadId));
+
     private void ProcessQueuedEvent(in DiskIoEvent ioEvent, int generation)
     {
         lock (_processingGate)
@@ -272,10 +288,14 @@ public sealed class DiskMonitorEngine : IDisposable
         }
 
         var identity = _metadataResolver.Resolve(ioEvent.ProcessId, ioEvent.ThreadId);
+        if (_ignoreSelfIo && identity.ProcessId == _selfProcessId)
+        {
+            return;
+        }
 
-        // 若 ETW 层携带了访问过该文件的 PID 线索且当前是 System (PID 4)，解析出关联进程
+        // 若 ETW 层携带了访问过该文件的 PID 线索且当前是 System (PID 4) 或未知 PID，解析出关联进程
         FileOwnerHint? ownerHint = null;
-        if (identity.ProcessId == 4 && ioEvent.HintOwnerProcessId > 4 &&
+        if (identity.ProcessId is 4 or < 0 && ioEvent.HintOwnerProcessId > 4 &&
             (!_ignoreSelfIo || ioEvent.HintOwnerProcessId != _selfProcessId))
         {
             ownerHint = new FileOwnerHint(
@@ -325,9 +345,9 @@ public sealed class DiskMonitorEngine : IDisposable
             _disposed = true;
             _isPaused = true;
             _ioMonitor.IoEventReceived -= OnRawIoEventReceived;
-            _ioMonitor.ProcessStarted -= _metadataResolver.NotifyProcessStarted;
-            _ioMonitor.ProcessStopped -= _metadataResolver.NotifyProcessStopped;
-            _ioMonitor.ThreadStopped -= _metadataResolver.NotifyThreadStopped;
+            _ioMonitor.ProcessStarted -= OnProcessStarted;
+            _ioMonitor.ProcessStopped -= OnProcessStopped;
+            _ioMonitor.ThreadStopped -= OnThreadStopped;
             _ioMonitor.MonitorError -= OnMonitorError;
             _ioMonitor.MonitorStoppedUnexpectedly -= OnMonitorStoppedUnexpectedly;
             _metadataResolver.FileDescriptionResolved -= _aggregator.ApplyFileDescription;

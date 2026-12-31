@@ -19,15 +19,57 @@ public static class CsvExporter
     {
         ArgumentNullException.ThrowIfNull(summaries);
 
-        var csv = new StringBuilder();
-        AppendRow(csv, "类型", "显示名称", "进程名", "PID", "服务名", "读取速率(B/s)", "写入速率(B/s)", "总速率(B/s)", "读取IOPS", "写入IOPS",
+        using var writer = new StringWriter(CultureInfo.InvariantCulture);
+        WriteProcessSummaries(writer, summaries);
+        return writer.ToString();
+    }
+
+    public static string ExportActivityLogs(IEnumerable<ActivityLogEntry> logs)
+    {
+        ArgumentNullException.ThrowIfNull(logs);
+
+        using var writer = new StringWriter(CultureInfo.InvariantCulture);
+        WriteActivityLogs(writer, logs);
+        return writer.ToString();
+    }
+
+    public static Task WriteProcessSummariesToFileAsync(string filePath, IReadOnlyList<ProcessActivitySummary> summaries)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        ArgumentNullException.ThrowIfNull(summaries);
+
+        // 在后台线程直接流式写入用户所选路径（绝不落盘至 %TEMP%），兼顾大列表界面流畅与提权安全
+        return Task.Run(() =>
+        {
+            using var writer = new StreamWriter(filePath, append: false, Utf8WithBom);
+            WriteProcessSummaries(writer, summaries);
+            writer.Flush();
+        });
+    }
+
+    public static Task WriteActivityLogsToFileAsync(string filePath, IReadOnlyList<ActivityLogEntry> logs)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        ArgumentNullException.ThrowIfNull(logs);
+
+        return Task.Run(() =>
+        {
+            using var writer = new StreamWriter(filePath, append: false, Utf8WithBom);
+            WriteActivityLogs(writer, logs);
+            writer.Flush();
+        });
+    }
+
+    private static void WriteProcessSummaries(TextWriter writer, IEnumerable<ProcessActivitySummary> summaries)
+    {
+        WriteRow(writer, "类型", "显示名称", "进程名", "PID", "服务名", "读取速率(B/s)", "写入速率(B/s)", "总速率(B/s)", "读取IOPS", "写入IOPS",
             "累计读取(B)", "累计写入(B)", "平均延迟(ms)", "主要读写文件", "关联进程线索", "可执行文件路径", "命令行", "最后活跃时间(本地)");
 
         foreach (var item in summaries)
         {
             var id = item.Identity;
-            AppendRow(
-                csv,
+            WriteRow(
+                writer,
                 id.CategoryLabel,
                 id.DisplayName,
                 id.ProcessName,
@@ -47,21 +89,16 @@ public static class CsvExporter
                 id.CommandLine,
                 Format(item.LastActiveUtc));
         }
-
-        return csv.ToString();
     }
 
-    public static string ExportActivityLogs(IEnumerable<ActivityLogEntry> logs)
+    private static void WriteActivityLogs(TextWriter writer, IEnumerable<ActivityLogEntry> logs)
     {
-        ArgumentNullException.ThrowIfNull(logs);
-
-        var csv = new StringBuilder();
-        AppendRow(csv, "时间(本地)", "类型", "显示名称", "进程名", "PID", "服务名", "操作", "I/O来源", "字节数(B)", "耗时(ms)", "盘符/硬盘", "文件路径", "关联进程线索");
+        WriteRow(writer, "时间(本地)", "类型", "显示名称", "进程名", "PID", "服务名", "操作", "I/O来源", "字节数(B)", "耗时(ms)", "盘符/硬盘", "文件路径", "关联进程线索");
 
         foreach (var log in logs)
         {
-            AppendRow(
-                csv,
+            WriteRow(
+                writer,
                 Format(log.TimestampUtc),
                 log.Category.ToLabel(),
                 log.DisplayName,
@@ -76,15 +113,7 @@ public static class CsvExporter
                 log.FilePath,
                 log.AttributedOwnerHint);
         }
-
-        return csv.ToString();
     }
-
-    public static Task WriteProcessSummariesToFileAsync(string filePath, IReadOnlyList<ProcessActivitySummary> summaries) =>
-        File.WriteAllTextAsync(filePath, ExportProcessSummaries(summaries), Utf8WithBom);
-
-    public static Task WriteActivityLogsToFileAsync(string filePath, IReadOnlyList<ActivityLogEntry> logs) =>
-        File.WriteAllTextAsync(filePath, ExportActivityLogs(logs), Utf8WithBom);
 
     private static string Format(long value) => value.ToString(CultureInfo.InvariantCulture);
 
@@ -92,19 +121,19 @@ public static class CsvExporter
 
     private static string Format(DateTimeOffset value) => value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture);
 
-    private static void AppendRow(StringBuilder csv, params ReadOnlySpan<string?> fields)
+    private static void WriteRow(TextWriter writer, params ReadOnlySpan<string?> fields)
     {
         for (int i = 0; i < fields.Length; i++)
         {
             if (i > 0)
             {
-                csv.Append(',');
+                writer.Write(',');
             }
 
-            csv.Append(Escape(fields[i]));
+            writer.Write(Escape(fields[i]));
         }
 
-        csv.AppendLine();
+        writer.WriteLine();
     }
 
     private static string Escape(string? value)
@@ -114,8 +143,42 @@ public static class CsvExporter
             return string.Empty;
         }
 
-        return value.AsSpan().IndexOfAny(",\"\r\n") >= 0
-            ? $"\"{value.Replace("\"", "\"\"", StringComparison.Ordinal)}\""
-            : value;
+        string safe = NeedsFormulaNeutralization(value) ? "'" + value : value;
+        return safe.AsSpan().IndexOfAny(",\"\r\n") >= 0
+            ? $"\"{safe.Replace("\"", "\"\"", StringComparison.Ordinal)}\""
+            : safe;
+    }
+
+    private static bool NeedsFormulaNeutralization(string value)
+    {
+        char first = value[0];
+        if (first is '=' or '@' or '\t' or '\r' or '\n')
+        {
+            return true;
+        }
+
+        ReadOnlySpan<char> trimmed = value.AsSpan().TrimStart();
+        if (trimmed.IsEmpty)
+        {
+            return false;
+        }
+
+        char leading = trimmed[0];
+        if (leading is '=' or '@')
+        {
+            return true;
+        }
+
+        if (leading is '+' or '-')
+        {
+            // 无前导空白的纯数字（如负 PID -1）不视为公式；含前导空白或 -cmd|... / +1+1 等均加前导单引号中和
+            return trimmed.Length != value.Length || !(double.TryParse(
+                value,
+                NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture,
+                out double number) && double.IsFinite(number));
+        }
+
+        return false;
     }
 }

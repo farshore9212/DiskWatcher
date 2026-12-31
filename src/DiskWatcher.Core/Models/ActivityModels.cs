@@ -114,15 +114,20 @@ public sealed record ProcessIdentity
                 return "System Idle";
             }
 
+            if (ProcessId < 0)
+            {
+                return string.IsNullOrWhiteSpace(ProcessName) ? "未知 / 已退出进程" : ProcessName;
+            }
+
             return string.IsNullOrWhiteSpace(ProcessName) ? PlaceholderName(ProcessId) : ProcessName;
         }
     }
 
     /// <summary>进程已退出或不允许查询名称时使用的代称。</summary>
-    public static string PlaceholderName(int processId) => $"PID {processId}";
+    public static string PlaceholderName(int processId) => processId < 0 ? "未知 / 已退出进程" : $"PID {processId}";
 
     /// <summary>是否查到了真正的进程名，而不是用 PID 代称。</summary>
-    public bool HasKnownName => !string.IsNullOrWhiteSpace(ProcessName) && ProcessName != PlaceholderName(ProcessId);
+    public bool HasKnownName => ProcessId >= 0 && !string.IsNullOrWhiteSpace(ProcessName) && ProcessName != PlaceholderName(ProcessId);
 
     /// <summary>显示名称加 PID，用于需要明确指出是哪个进程的文案，例如 "chrome.exe (PID 8120)"。</summary>
     /// <param name="note">附在 PID 之后的补充说明。</param>
@@ -133,6 +138,12 @@ public sealed record ProcessIdentity
 
     private string WithId(string name, string? note)
     {
+        if (ProcessId < 0)
+        {
+            string unknownName = string.IsNullOrWhiteSpace(name) ? "未知 / 已退出进程" : name;
+            return note is null ? unknownName : $"{unknownName} ({note})";
+        }
+
         string id = PlaceholderName(ProcessId);
         if (string.IsNullOrWhiteSpace(name) || name == id)
         {
@@ -265,6 +276,7 @@ public sealed record MetricsSnapshot
 
     /// <summary>最近 24 小时，每 4 分钟一个采样。</summary>
     public IReadOnlyList<ThroughputPoint> LastDay { get; init; } = [];
+    public DiskActivityBadge AllDisksBadge { get; init; }
     public IReadOnlyDictionary<int, DiskActivityBadge> DiskBadges { get; init; } =
         new Dictionary<int, DiskActivityBadge>();
     public IReadOnlyDictionary<string, DiskActivityBadge> VolumeBadges { get; init; } =

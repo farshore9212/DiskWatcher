@@ -143,7 +143,8 @@ public sealed class EtwDiskIoMonitor : IDiskIoMonitor
 
         if (!session.TryBeginEnd())
         {
-            // 泵线程已发现会话中断并正在自行收尾；必须等它完成，否则它按名称停止会话时会误停随后启动的新会话
+            // 泵线程已发现会话中断并正在自行收尾；无论是否超时都先解绑当前会话引用，避免 Stop() 返回后 IsRunning 仍为 true
+            DetachSession(session);
             session.WaitForPumpExit(PumpExitTimeout);
             return;
         }
@@ -158,8 +159,16 @@ public sealed class EtwDiskIoMonitor : IDiskIoMonitor
     /// <summary>在泵线程上调用：先更新状态再通知上层，保证上层在回调中看到的 IsRunning 已是 false。</summary>
     private void OnSessionEndedUnexpectedly(KernelTraceSession session, Exception? error)
     {
-        DetachSession(session);
-        session.Stop(PumpExitTimeout);
+        bool wasCurrent = DetachSession(session);
+        if (wasCurrent)
+        {
+            session.Stop(PumpExitTimeout);
+        }
+        else
+        {
+            // 已有新会话接管同名会话时，仅释放旧对象而不按名称 Stop，避免误杀新会话
+            session.Dispose();
+        }
 
         if (error is null)
         {
@@ -171,15 +180,18 @@ public sealed class EtwDiskIoMonitor : IDiskIoMonitor
         }
     }
 
-    private void DetachSession(KernelTraceSession session)
+    private bool DetachSession(KernelTraceSession session)
     {
         lock (_lostEventsLock)
         {
-            _eventsLostInEndedSessions += session.QueryEventsLost();
-            if (ReferenceEquals(_session, session))
+            if (!ReferenceEquals(_session, session))
             {
-                _session = null;
+                return false;
             }
+
+            _eventsLostInEndedSessions += session.QueryEventsLost();
+            _session = null;
+            return true;
         }
     }
 

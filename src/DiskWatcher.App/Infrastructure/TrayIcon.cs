@@ -29,15 +29,18 @@ internal sealed class TrayIcon : IDisposable
     private static readonly uint TaskbarCreatedMessage = RegisterWindowMessage("TaskbarCreated");
 
     private readonly HwndSource _source;
-    private readonly IntPtr _icon;
+    private IntPtr _icon;
     private string _tip = string.Empty;
     private bool _isVisible;
 
     /// <summary>单击图标，或用键盘选中后按 Enter / 空格。</summary>
     public event Action? Activated;
 
-    /// <summary>右键单击图标，或按键盘上的菜单键。</summary>
-    public event Action? MenuRequested;
+    /// <summary>右键单击图标，或按键盘上的菜单键；参数为系统提供的屏幕物理像素锚点。</summary>
+    public event Action<int, int>? MenuRequested;
+
+    /// <summary>资源管理器重启后未能重新添加托盘图标，调用方应恢复主窗口以免用户失去入口。</summary>
+    public event Action? RestoreFailed;
 
     public TrayIcon(HwndSource source)
     {
@@ -49,7 +52,10 @@ internal sealed class TrayIcon : IDisposable
         }
 
         // 本程序以管理员身份运行，系统默认会拦截来自普通权限的资源管理器的广播
-        ChangeWindowMessageFilterEx(source.Handle, TaskbarCreatedMessage, MSGFLT_ALLOW, IntPtr.Zero);
+        if (TaskbarCreatedMessage != 0)
+        {
+            ChangeWindowMessageFilterEx(source.Handle, TaskbarCreatedMessage, MSGFLT_ALLOW, IntPtr.Zero);
+        }
     }
 
     /// <returns>没有任务栏（例如资源管理器未运行）时返回 false，此时不应隐藏窗口。</returns>
@@ -105,9 +111,10 @@ internal sealed class TrayIcon : IDisposable
     {
         Hide();
         _source.RemoveHook(WndProc);
-        if (_icon != IntPtr.Zero)
+        IntPtr icon = Interlocked.Exchange(ref _icon, IntPtr.Zero);
+        if (icon != IntPtr.Zero)
         {
-            DestroyIcon(_icon);
+            DestroyIcon(icon);
         }
     }
 
@@ -122,13 +129,19 @@ internal sealed class TrayIcon : IDisposable
                     Activated?.Invoke();
                     break;
                 case WM_CONTEXTMENU:
-                    MenuRequested?.Invoke();
+                    long coords = wParam.ToInt64();
+                    int x = unchecked((short)(coords & 0xFFFF));
+                    int y = unchecked((short)((coords >> 16) & 0xFFFF));
+                    MenuRequested?.Invoke(x, y);
                     break;
             }
         }
-        else if ((uint)msg == TaskbarCreatedMessage && _isVisible)
+        else if (TaskbarCreatedMessage != 0 && (uint)msg == TaskbarCreatedMessage && _isVisible)
         {
-            Show(_tip);
+            if (!Show(_tip))
+            {
+                RestoreFailed?.Invoke();
+            }
         }
 
         return IntPtr.Zero;

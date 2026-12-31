@@ -39,13 +39,14 @@ public sealed partial class DiskSidebarViewModel : ObservableObject
         try
         {
             Targets.Clear();
-            Targets.Add(new TargetNavItemViewModel { Target = MonitorTarget.All(), Title = "全部硬盘", Subtitle = $"共 {disks.Count} 块" });
+            int physicalDiskCount = disks.Count(static d => !d.IsVirtualGroup);
+            Targets.Add(new TargetNavItemViewModel { Target = MonitorTarget.All(), Title = "全部硬盘", Subtitle = $"共 {physicalDiskCount} 块" });
             foreach (var disk in disks)
             {
                 Targets.Add(CreateDiskItem(disk));
                 foreach (var volume in disk.Volumes)
                 {
-                    Targets.Add(CreateVolumeItem(volume));
+                    Targets.Add(CreateVolumeItem(volume, disk.IsSleeping));
                 }
             }
 
@@ -61,40 +62,69 @@ public sealed partial class DiskSidebarViewModel : ObservableObject
         return SelectedItem.Target;
     }
 
-    private static TargetNavItemViewModel CreateDiskItem(DiskInfo disk) => new()
+    private static TargetNavItemViewModel CreateDiskItem(DiskInfo disk)
     {
-        Target = MonitorTarget.ForPhysicalDisk(disk),
-        Title = string.IsNullOrWhiteSpace(disk.Model) ? disk.DisplayTitle : disk.Model,
-        Description = $"{disk.DisplayTitle} · {disk.DriveSummary}",
-        Subtitle = $"{disk.BusType} · {ByteRateFormatter.FormatBytes(disk.SizeBytes)}",
-        IsRemovable = disk.BusType.Contains("USB", StringComparison.OrdinalIgnoreCase)
-    };
+        string busLabel = disk.IsVirtualGroup ? "虚拟磁盘" : disk.BusType;
+        string baseSubtitle = disk.SizeBytes > 0
+            ? $"{busLabel} · {ByteRateFormatter.FormatBytes(disk.SizeBytes)}"
+            : busLabel;
+        string description = disk.IsSleeping
+            ? $"{disk.DisplayTitle} · {disk.DriveSummary} · 休眠中"
+            : $"{disk.DisplayTitle} · {disk.DriveSummary}";
 
-    private static TargetNavItemViewModel CreateVolumeItem(VolumeInfo volume)
+        return new TargetNavItemViewModel
+        {
+            Target = MonitorTarget.ForPhysicalDisk(disk),
+            Title = string.IsNullOrWhiteSpace(disk.Model) ? disk.DisplayTitle : disk.Model,
+            Description = description,
+            Subtitle = baseSubtitle,
+            IsRemovable = disk.BusType.Contains("USB", StringComparison.OrdinalIgnoreCase),
+            IsVirtual = disk.IsVirtualGroup,
+            IsSleeping = disk.IsSleeping
+        };
+    }
+
+    private static TargetNavItemViewModel CreateVolumeItem(VolumeInfo volume, bool diskIsSleeping)
     {
-        string fileSystem = string.IsNullOrWhiteSpace(volume.FileSystem) ? "未知文件系统" : volume.FileSystem;
         string totalSize = ByteRateFormatter.FormatBytes(volume.TotalSizeBytes);
+        bool hasFileSystem = !string.IsNullOrWhiteSpace(volume.FileSystem);
+        string fileSystem = hasFileSystem ? volume.FileSystem : "未知文件系统";
+
+        string subtitle;
+        if (diskIsSleeping || !volume.IsSpaceKnown)
+        {
+            subtitle = volume.TotalSizeBytes > 0 ? $"共 {totalSize}" : "休眠中";
+        }
+        else if (volume.TotalSizeBytes <= 0)
+        {
+            subtitle = fileSystem;
+        }
+        else if (volume.MountPaths.Count > 0)
+        {
+            subtitle = $"可用 {ByteRateFormatter.FormatBytes(volume.FreeSpaceBytes)}";
+        }
+        else
+        {
+            subtitle = $"共 {totalSize}";
+        }
+
+        string description = diskIsSleeping && !hasFileSystem
+            ? $"休眠中 · 共 {totalSize} · {volume.NtDevicePath}"
+            : $"{fileSystem} · 共 {totalSize} · {volume.NtDevicePath}";
+
         return new TargetNavItemViewModel
         {
             Target = MonitorTarget.ForVolume(volume),
             Title = volume.DisplayTitle,
-            Subtitle = volume switch
-            {
-                { TotalSizeBytes: <= 0 } => fileSystem,
-                { MountPaths.Count: > 0 } => $"可用 {ByteRateFormatter.FormatBytes(volume.FreeSpaceBytes)}",
-                _ => $"共 {totalSize}"
-            },
-            Description = $"{fileSystem} · 共 {totalSize} · {volume.NtDevicePath}",
+            Subtitle = subtitle,
+            Description = description,
             IsVolumeChild = true
         };
     }
 
     public void UpdateBadges(MetricsSnapshot snapshot)
     {
-        var all = new DiskActivityBadge(
-            snapshot.DiskBadges.Values.Sum(static badge => badge.ReadBytesPerSec),
-            snapshot.DiskBadges.Values.Sum(static badge => badge.WriteBytesPerSec));
-
+        var all = snapshot.AllDisksBadge;
         foreach (var item in Targets)
         {
             // 没有记录说明从监控开始到现在一直空闲，取默认值 0

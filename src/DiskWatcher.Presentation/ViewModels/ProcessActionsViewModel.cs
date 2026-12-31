@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DiskWatcher.Core.Diagnostics;
+using DiskWatcher.Core.Formatting;
 using DiskWatcher.Core.Interfaces;
 using DiskWatcher.Core.Models;
 
@@ -31,7 +32,6 @@ public sealed partial class ProcessActionsViewModel(
     {
         if ((row ?? getSelectedRow()) is { } target)
         {
-            target.SyncActiveFilesInPlace();
             ShowProcessDetails?.Invoke(target);
         }
     }
@@ -40,13 +40,13 @@ public sealed partial class ProcessActionsViewModel(
     private void OpenExecutableFolder(ProcessRowViewModel? row)
     {
         string? path = (row ?? getSelectedRow())?.ExecutablePath;
-        if (string.IsNullOrWhiteSpace(path))
+        if (!PathDisplay.IsNavigableFileSystemPath(path))
         {
             Notify("该条目没有可定位的程序路径");
             return;
         }
 
-        OpenLocation(path);
+        OpenLocation(path!);
     }
 
     /// <summary>
@@ -55,13 +55,13 @@ public sealed partial class ProcessActionsViewModel(
     [RelayCommand]
     private void OpenActiveFileFolder(string? filePath)
     {
-        if (string.IsNullOrWhiteSpace(filePath) || filePath.Contains('<'))
+        if (!PathDisplay.IsNavigableFileSystemPath(filePath))
         {
-            Notify("该条目暂无具体的文件路径");
+            Notify("该条目暂无可定位的文件路径");
             return;
         }
 
-        OpenLocation(filePath);
+        OpenLocation(filePath!);
     }
 
     [RelayCommand]
@@ -93,11 +93,14 @@ public sealed partial class ProcessActionsViewModel(
 
         if (!target.CanTerminateProcess)
         {
-            Notify(
-                target.Identity.IsSharedServiceHost
-                    ? $"无法终止 {target.DisplayName}：该进程同时承载多个 Windows 服务（{target.SharedHostServices}），请改用“停止服务”"
-                    : $"无法终止受保护的系统关键进程：{target.DisplayName}",
-                NotificationKind.Error);
+            string refusal = target switch
+            {
+                _ when target.ProcessId == Environment.ProcessId => "不能终止 DiskWatcher 自身进程",
+                { ProcessId: < 0 } => $"无法终止 {target.DisplayName}：未识别到有效进程 ID",
+                _ when target.Identity.IsSharedServiceHost => $"无法终止 {target.DisplayName}：该进程同时承载多个 Windows 服务（{target.SharedHostServices}），请改用“停止服务”",
+                _ => $"无法终止受保护的系统关键进程：{target.DisplayName}"
+            };
+            Notify(refusal, NotificationKind.Error);
             return;
         }
 
@@ -169,7 +172,7 @@ public sealed partial class ProcessActionsViewModel(
     }
 
     private bool Confirm(string title, string message, string confirmText) =>
-        ConfirmAction is null || ConfirmAction(new ConfirmationRequest(title, message, confirmText));
+        ConfirmAction is not null && ConfirmAction(new ConfirmationRequest(title, message, confirmText));
 
     /// <summary>资源管理器窗口弹出本身就是反馈，只有失败时才需要提示。</summary>
     private void OpenLocation(string path)

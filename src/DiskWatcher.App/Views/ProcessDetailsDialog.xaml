@@ -48,16 +48,29 @@
 
         <DockPanel Margin="0,0,0,16">
             <Grid Width="32" Height="32" Margin="0,0,14,0" VerticalAlignment="Center">
-                <Image x:Name="AppIcon" infra:ProcessIcon.Path="{Binding ExecutablePath}" />
+                <Image x:Name="AppIcon"
+                       infra:ProcessIcon.Path="{Binding ExecutablePath}"
+                       RenderOptions.BitmapScalingMode="HighQuality">
+                    <Image.Style>
+                        <Style TargetType="Image">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Category}" Value="WindowsService">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Image.Style>
+                </Image>
                 <TextBlock FontSize="26" HorizontalAlignment="Center">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock" BasedOn="{StaticResource CategoryGlyph}">
                             <Setter Property="Visibility" Value="Collapsed" />
                             <Style.Triggers>
-                                <DataTrigger Binding="{Binding CategoryLabel}" Value="服务">
+                                <DataTrigger Binding="{Binding Category}" Value="WindowsService">
                                     <Setter Property="Text" Value="&#xE713;" />
+                                    <Setter Property="Visibility" Value="Visible" />
                                 </DataTrigger>
-                                <DataTrigger Binding="{Binding CategoryLabel}" Value="系统">
+                                <DataTrigger Binding="{Binding Category}" Value="SystemKernel">
                                     <Setter Property="Text" Value="&#xE950;" />
                                 </DataTrigger>
                                 <DataTrigger Binding="{Binding Source, ElementName=AppIcon}" Value="{x:Null}">
@@ -96,7 +109,7 @@
                 <TextBlock Grid.Column="1" Grid.ColumnSpan="2" Margin="0,7">
                     <Run Text="{Binding ProcessNameLabel, Mode=OneWay}" />
                     <Run Text="  PID" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    <Run Text="{Binding ProcessId, Mode=OneWay}" />
+                    <Run Text="{Binding ProcessId, Mode=OneWay, Converter={StaticResource PidDisplay}}" />
                 </TextBlock>
 
                 <TextBlock Grid.Row="1" Text="服务名" Style="{StaticResource FieldName}" Visibility="{Binding ServiceName, Converter={StaticResource VisibleWhen}}" />
@@ -106,16 +119,32 @@
                 <TextBox Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding SharedHostServices, Mode=OneWay}" Style="{StaticResource FieldValue}" />
 
                 <TextBlock Grid.Row="3" Text="此刻" Style="{StaticResource FieldName}" />
-                <TextBlock Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,7" TextWrapping="Wrap">
-                    <Run Text="读取" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    <Run Text="{Binding ReadBytesPerSec, Mode=OneWay, Converter={StaticResource Rate}}" />
-                    <Run Text="   写入" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    <Run Text="{Binding WriteBytesPerSec, Mode=OneWay, Converter={StaticResource Rate}}" />
-                    <Run Text="   累计读取" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    <Run Text="{Binding CumulativeReadBytes, Mode=OneWay, Converter={StaticResource Size}}" />
-                    <Run Text="   累计写入" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    <Run Text="{Binding CumulativeWriteBytes, Mode=OneWay, Converter={StaticResource Size}}" />
-                </TextBlock>
+                <Grid Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,7">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Grid.Column="0" Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis" Margin="0,0,12,4">
+                        <Run Text="读取 " Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <Run Text="{Binding ReadBytesPerSec, Mode=OneWay, Converter={StaticResource Rate}}" />
+                    </TextBlock>
+                    <TextBlock Grid.Row="0" Grid.Column="1" Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis" Margin="0,0,0,4">
+                        <Run Text="写入 " Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <Run Text="{Binding WriteBytesPerSec, Mode=OneWay, Converter={StaticResource Rate}}" />
+                    </TextBlock>
+                    <TextBlock Grid.Row="1" Grid.Column="0" Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis" Margin="0,0,12,0">
+                        <Run Text="累计读取 " Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <Run Text="{Binding CumulativeReadBytes, Mode=OneWay, Converter={StaticResource Size}}" />
+                    </TextBlock>
+                    <TextBlock Grid.Row="1" Grid.Column="1" Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis">
+                        <Run Text="累计写入 " Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <Run Text="{Binding CumulativeWriteBytes, Mode=OneWay, Converter={StaticResource Size}}" />
+                    </TextBlock>
+                </Grid>
 
                 <TextBlock Grid.Row="4" Text="程序路径" Style="{StaticResource FieldName}" />
                 <TextBox Grid.Row="4" Grid.Column="1" Text="{Binding ExecutablePath, Mode=OneWay, TargetNullValue=受系统保护，无法读取}" Style="{StaticResource FieldValue}" />

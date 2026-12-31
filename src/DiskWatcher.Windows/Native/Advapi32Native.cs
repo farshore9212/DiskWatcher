@@ -78,10 +78,10 @@ internal static class Advapi32Native
 
     private static QueryTagInformationDelegate? ResolveQueryTagInformation()
     {
-        // Windows 8.1 / 10 / 11 优先从 sechost.dll 加载，回退至 advapi32.dll
+        // Windows 8.1 / 10 / 11 优先从 System32 下的 sechost.dll 加载，回退至 advapi32.dll，严禁从应用目录加载
         foreach (string dllName in new[] { "sechost.dll", "advapi32.dll" })
         {
-            if (NativeLibrary.TryLoad(dllName, out var moduleHandle))
+            if (NativeLibrary.TryLoad(dllName, typeof(Advapi32Native).Assembly, DllImportSearchPath.System32, out var moduleHandle))
             {
                 if (NativeLibrary.TryGetExport(moduleHandle, "I_QueryTagInformation", out var procAddress))
                 {

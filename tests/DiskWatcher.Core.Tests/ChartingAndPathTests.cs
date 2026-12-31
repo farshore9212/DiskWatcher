@@ -101,4 +101,23 @@ public class ChartingAndPathTests
 
         Assert.Equal(expected, volume.DisplayTitle);
     }
+
+    [Theory]
+    [InlineData(@"C:\Windows\notepad.exe", true)]
+    [InlineData(@"D:\dir\file with spaces.txt", true)]
+    [InlineData(@"\\fileserver\share\report.csv", false)]
+    [InlineData(@"\\.\pipe\malicious", false)]
+    [InlineData(@"\\?\Volume{11111111-2222-3333-4444-555555555555}\file.txt", false)]
+    [InlineData(@"\Device\HarddiskVolume3\Windows\notepad.exe", false)]
+    [InlineData(@"\??\C:\Windows\notepad.exe", false)]
+    [InlineData(@"C:\data\file.txt:Zone.Identifier", false)]
+    [InlineData(@"D:\<原始扇区 / 文件系统元数据>", false)]
+    [InlineData("C:\\foo\" /c calc.exe", false)]
+    [InlineData("C:\\foo\nbar.txt", false)]
+    [InlineData("C:\\foo\0bar.txt", false)]
+    [InlineData("C:relative.txt", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void IsNavigableFileSystemPath_AllowsOnlySafeLocalDrivePaths(string? path, bool expected) =>
+        Assert.Equal(expected, PathDisplay.IsNavigableFileSystemPath(path));
 }

@@ -13,13 +13,13 @@ internal sealed class SingleInstanceGuard : IDisposable
     private const int AnyProcess = -1; // ASFW_ANY
 
     private readonly Mutex _mutex;
-    private readonly EventWaitHandle _activateEvent;
+    private readonly EventWaitHandle? _activateEvent;
     private RegisteredWaitHandle? _activateRegistration;
 
-    private SingleInstanceGuard(Mutex mutex)
+    private SingleInstanceGuard(Mutex mutex, EventWaitHandle? activateEvent)
     {
         _mutex = mutex;
-        _activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateEventName);
+        _activateEvent = activateEvent;
     }
 
     /// <summary>尝试成为唯一实例；已有实例在运行时返回 null。</summary>
@@ -30,9 +30,10 @@ internal sealed class SingleInstanceGuard : IDisposable
         {
             // 只依靠互斥体是否存在来判断，不获取所有权，因此无需在同一线程上释放；进程崩溃时系统会自动清理
             mutex = new Mutex(initiallyOwned: false, MutexName, out bool createdNew);
-            if (createdNew)
+            if (!createdNew)
             {
-                return new SingleInstanceGuard(mutex);
+                mutex.Dispose();
+                return null;
             }
         }
         catch (UnauthorizedAccessException)
@@ -41,8 +42,23 @@ internal sealed class SingleInstanceGuard : IDisposable
             return null;
         }
 
-        mutex.Dispose();
-        return null;
+        // 局部激活事件仅用于唤起已有窗口；若命名对象被同会话低权限进程抢占，降级为不支持重复唤起，但不阻止主实例启动，也不泄漏互斥体
+        EventWaitHandle? activateEvent = null;
+        try
+        {
+            activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateEventName);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or WaitHandleCannotBeOpenedException)
+        {
+            activateEvent = null;
+        }
+        catch
+        {
+            mutex.Dispose();
+            throw;
+        }
+
+        return new SingleInstanceGuard(mutex, activateEvent);
     }
 
     /// <summary>请求已有实例显示窗口。</summary>
@@ -63,7 +79,7 @@ internal sealed class SingleInstanceGuard : IDisposable
                 return activateEvent.Set();
             }
         }
-        catch (UnauthorizedAccessException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or WaitHandleCannotBeOpenedException)
         {
             return false;
         }
@@ -72,6 +88,11 @@ internal sealed class SingleInstanceGuard : IDisposable
     /// <summary>注册重复启动时的回调，在线程池线程上触发。</summary>
     public void OnActivationRequested(Action callback)
     {
+        if (_activateEvent is null)
+        {
+            return;
+        }
+
         _activateRegistration = ThreadPool.RegisterWaitForSingleObject(
             _activateEvent,
             (_, _) => callback(),
@@ -83,7 +104,7 @@ internal sealed class SingleInstanceGuard : IDisposable
     public void Dispose()
     {
         _activateRegistration?.Unregister(null);
-        _activateEvent.Dispose();
+        _activateEvent?.Dispose();
         _mutex.Dispose();
     }
 

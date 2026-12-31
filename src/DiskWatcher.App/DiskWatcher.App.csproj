@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <Resource Include="Assets\DiskWatcher.ico" />
+    <Resource Include="Assets\DiskWatcherLogo.png" />
   </ItemGroup>
 
   <ItemGroup>

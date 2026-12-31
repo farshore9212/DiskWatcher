@@ -19,8 +19,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly DiskMonitorEngine _engine;
     private readonly DiagnosticsLogBuffer _diagnostics;
     private readonly IUiTimer _refreshTimer;
+    private readonly Action _onProcessFiltersChanged;
     private bool _diskRefreshPending;
     private bool _isInBackground;
+    private volatile bool _disposed;
 
     /// <summary>窗口隐藏期间最近一次未显示到列表的快照，窗口重新出现时立即补上。</summary>
     private MetricsSnapshot? _skippedSnapshot;
@@ -35,7 +37,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     // 视图层注入的 UI 交互回调
     public Func<string, string?>? PickSaveCsvPath { get; set; }
-    public Action<DiagnosticsLogBuffer, long, long>? ShowDiagnostics { get; set; }
+    public Action<DiagnosticsLogBuffer, Func<(long EtwLost, long QueueDropped)>>? ShowDiagnostics { get; set; }
     public Action? ShowAbout { get; set; }
     public Action<ThemePreference>? ApplyTheme { get; set; }
 
@@ -69,7 +71,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         set
         {
             _isInBackground = value;
-            if (!value && _skippedSnapshot is { } snapshot)
+            if (!value && !_disposed && _skippedSnapshot is { } snapshot)
             {
                 ApplyToLists(snapshot);
             }
@@ -108,18 +110,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             notification => Notification = notification);
 
         Sidebar.TargetSelected += OnTargetSelected;
-        Processes.FiltersChanged += () =>
+        _onProcessFiltersChanged = () =>
         {
             if (SelectedTabIndex == 1)
             {
                 ActivityLog.Refresh();
             }
         };
+        Processes.FiltersChanged += _onProcessFiltersChanged;
     }
 
     public async Task InitializeAsync()
     {
         await RefreshDisksAsync();
+        if (_disposed)
+        {
+            return;
+        }
+
         await Session.StartAsync();
     }
 
@@ -127,6 +135,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand(AllowConcurrentExecutions = true)]
     public async Task RefreshDisksAsync()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         if (Sidebar.IsRefreshing)
         {
             _diskRefreshPending = true;
@@ -141,24 +154,38 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 _diskRefreshPending = false;
                 var disks = await Task.Run(() => _topologyProvider.GetDisks());
+                if (_disposed)
+                {
+                    return;
+                }
+
                 _engine.UpdateTopology(disks);
                 var target = Sidebar.ApplyDisks(disks);
                 CurrentTargetTitle = target.DisplayName;
                 if (!isFirstScan)
                 {
-                    Notify($"磁盘列表已更新，共 {disks.Count} 块硬盘");
+                    int physicalCount = disks.Count(static d => !d.IsVirtualGroup);
+                    Notify($"磁盘列表已更新，共 {physicalCount} 块硬盘");
                 }
+
+                isFirstScan = false;
             }
-            while (_diskRefreshPending);
+            while (_diskRefreshPending && !_disposed);
         }
         catch (Exception ex)
         {
-            _diagnostics.Error("Topology", $"扫描磁盘失败：{ex.Message}");
-            Notify($"扫描磁盘失败：{ex.Message}", NotificationKind.Error);
+            if (!_disposed)
+            {
+                _diagnostics.Error("Topology", $"扫描磁盘失败：{ex.Message}");
+                Notify($"扫描磁盘失败：{ex.Message}", NotificationKind.Error);
+            }
         }
         finally
         {
-            Sidebar.IsRefreshing = false;
+            if (!_disposed)
+            {
+                Sidebar.IsRefreshing = false;
+            }
         }
     }
 
@@ -255,7 +282,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void OpenDiagnostics()
     {
-        ShowDiagnostics?.Invoke(_diagnostics, Overview.EtwEventsLost, Overview.QueueDroppedEvents);
+        ShowDiagnostics?.Invoke(_diagnostics, () => (Overview.EtwEventsLost, Overview.QueueDroppedEvents));
     }
 
     [RelayCommand]
@@ -302,7 +329,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void RefreshUiSnapshot()
     {
         // 会话切换期间暂不取快照，避免把切换过程中的空档记入历史曲线
-        if (Session.IsChanging)
+        if (_disposed || Session.IsChanging)
         {
             return;
         }
@@ -332,8 +359,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         _refreshTimer.Stop();
         Sidebar.TargetSelected -= OnTargetSelected;
+        Session.SourceSwitched -= ClearUiCountersOnly;
+        Session.PropertyChanged -= OnSessionPropertyChanged;
+        Processes.FiltersChanged -= _onProcessFiltersChanged;
         Session.Dispose();
         _engine.Dispose();
     }
